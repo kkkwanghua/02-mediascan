@@ -52,3 +52,6 @@ htmlcov/
 # Temporary files
 *.tmp
 *.bak
+
+# Runtime data
+.scanned_files.json
