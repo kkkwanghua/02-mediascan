@@ -1096,6 +1096,8 @@ class MediaCheckerGUI:
         self.scan_thread = None
         self.results = []
         self._results_lock = threading.Lock()  # 线程安全锁
+        self._active_checkers = []  # 跟踪所有活跃的 checker 实例
+        self._checkers_lock = threading.Lock()  # checker 列表的线程安全锁
         
         # 进度统计
         self.total_files = 0
@@ -1119,6 +1121,8 @@ class MediaCheckerGUI:
         self.monitor_count = 0
         self.monitor_issue_count = 0
         self._monitor_lock = threading.Lock()  # 监控线程安全锁
+        self._monitor_active_checkers = []  # 监控模式下活跃的 checker 列表
+        self._monitor_checkers_lock = threading.Lock()  # 监控 checker 列表的线程安全锁
         
         # 持久化存储路径
         self.scanned_files_db = Path(__file__).parent / '.scanned_files.json'
@@ -1722,8 +1726,18 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """停止扫描"""
         if self.is_scanning:
             self.stop_event.set()  # 立即设置停止标志
+            
+            # 终止所有活跃的 checker 实例中的 ffmpeg 进程
+            with self._checkers_lock:
+                for checker in self._active_checkers:
+                    try:
+                        checker.stop()
+                    except Exception as e:
+                        print(f"终止 checker 失败: {e}")
+                self._active_checkers.clear()
+            
             if self.checker:
-                self.checker.stop()  # 终止 ffmpeg 进程
+                self.checker.stop()  # 终止主 checker 的 ffmpeg 进程
             self.status_label.config(text="已停止")
             self.stop_button.config(state='disabled')
             self._log("用户请求停止扫描")
@@ -1740,6 +1754,10 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             scan_profile='fast',
             issue_abort_threshold=10
         )
+        
+        # 将 checker 添加到活跃列表
+        with self._checkers_lock:
+            self._active_checkers.append(local_checker)
         
         try:
             file_size = self.file_sizes.get(file_path, 0)
@@ -1765,6 +1783,13 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 'details': {},
                 'passed': False
             }
+        finally:
+            # 从活跃列表中移除
+            with self._checkers_lock:
+                try:
+                    self._active_checkers.remove(local_checker)
+                except ValueError:
+                    pass
     
     def _scan_worker(self, path: str):
         """扫描工作线程 - 支持并发处理"""
@@ -2301,6 +2326,15 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             self.monitor_stop_event.set()
             self.is_monitoring = False
             
+            # 终止所有活跃的 checker 实例中的 ffmpeg 进程
+            with self._monitor_checkers_lock:
+                for checker in self._monitor_active_checkers:
+                    try:
+                        checker.stop()
+                    except Exception as e:
+                        print(f"终止监控 checker 失败: {e}")
+                self._monitor_active_checkers.clear()
+            
             # 更新按钮状态
             self.toggle_monitor_button.config(text="启动监控")
             self.monitor_browse_button.config(state='normal')
@@ -2326,6 +2360,10 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             scan_profile='fast',
             issue_abort_threshold=10
         )
+        
+        # 将 checker 添加到活跃列表
+        with self._monitor_checkers_lock:
+            self._monitor_active_checkers.append(local_checker)
         
         try:
             result = local_checker.check_file(file_path, self.monitor_stop_event)
@@ -2355,6 +2393,13 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             with self._monitor_lock:
                 self.scanned_files_set.add(file_path)
             self._save_scanned_files()
+        finally:
+            # 从活跃列表中移除
+            with self._monitor_checkers_lock:
+                try:
+                    self._monitor_active_checkers.remove(local_checker)
+                except ValueError:
+                    pass
         
         return None
     
