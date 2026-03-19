@@ -1738,9 +1738,24 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             
             if self.checker:
                 self.checker.stop()  # 终止主 checker 的 ffmpeg 进程
+            
+            # 强制终止所有 ffmpeg 进程（确保立即停止）
+            self._kill_all_ffmpeg()
+            
             self.status_label.config(text="已停止")
             self.stop_button.config(state='disabled')
             self._log("用户请求停止扫描")
+    
+    def _kill_all_ffmpeg(self):
+        """强制终止所有 ffmpeg 进程"""
+        import signal
+        try:
+            # 使用 pkill 终止所有 ffmpeg 进程
+            subprocess.run(['pkill', '-9', '-f', 'ffmpeg'], 
+                          capture_output=True, timeout=2)
+            self._log("已强制终止所有 ffmpeg 进程")
+        except Exception as e:
+            self._log(f"终止 ffmpeg 进程时出错: {e}", "WARN")
     
     def _check_single_file(self, file_path: str) -> Optional[Dict[str, Any]]:
         """检查单个文件（供线程池调用）- 每个线程使用独立的 MediaChecker 实例"""
@@ -2334,6 +2349,9 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                     except Exception as e:
                         print(f"终止监控 checker 失败: {e}")
                 self._monitor_active_checkers.clear()
+            
+            # 强制终止所有 ffmpeg 进程
+            self._kill_all_ffmpeg()
             
             # 更新按钮状态
             self.toggle_monitor_button.config(text="启动监控")
