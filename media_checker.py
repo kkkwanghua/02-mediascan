@@ -818,7 +818,10 @@ class MediaChecker:
 
             if auto_abort:
                 result['passed'] = False
-                result['issues'].append(f"问题数量达到 {total_issue_count} 处，已触发阈值中断(阈值={self.issue_abort_threshold})")
+                if threshold_reached:
+                    result['issues'].append(f"实时扫描检测到问题次数达到阈值，已提前中断(阈值={self.issue_abort_threshold})")
+                else:
+                    result['issues'].append(f"问题数量达到 {total_issue_count} 处，已触发阈值中断(阈值={self.issue_abort_threshold})")
                 
             if not success and not evt.is_set() and not auto_abort:
                 result['issues'].append(f"检测过程出现错误: {stderr[:200]}")

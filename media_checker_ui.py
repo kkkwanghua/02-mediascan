@@ -1084,11 +1084,11 @@ class MediaCheckerGUI:
     
     def __init__(self, root):
         self.root = root
-        self.root.title("媒体素材检测工具")
+        self.root.title("媒体素材检测工具 v1.2.0")
         self.root.geometry("900x700")
         self.root.minsize(800, 600)
         
-        # 状态变量
+        # 手动模式状态变量
         self.scan_path = tk.StringVar()
         self.is_scanning = False
         self.stop_event = threading.Event()  # 使用 Event 替代 flag
@@ -1107,6 +1107,22 @@ class MediaCheckerGUI:
         self.current_file_size = 0
         self.current_file_start_time = 0.0
         self.runtime_logs = []
+        
+        # 自动监控模式状态变量
+        self.monitor_path = tk.StringVar()
+        self.is_monitoring = False
+        self.monitor_thread = None
+        self.monitor_stop_event = threading.Event()
+        self.scanned_files_set = set()  # 已扫描文件集合
+        self.monitor_results = []  # 自动监控结果
+        self.monitor_start_time = 0.0
+        self.monitor_count = 0
+        self.monitor_issue_count = 0
+        self._monitor_lock = threading.Lock()  # 监控线程安全锁
+        
+        # 持久化存储路径
+        self.scanned_files_db = Path(__file__).parent / '.scanned_files.json'
+        self._load_scanned_files()  # 加载已扫描文件记录
         
         # 创建界面
         self._create_widgets()
@@ -1243,10 +1259,12 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """显示关于"""
         about_text = (
             "媒体素材检测工具\n\n"
-            "版本: 1.1\n\n"
+            "版本: 1.2.0\n\n"
             "功能:\n"
+            "• 手动模式: 文件夹扫描检测\n"
+            "• 自动监控: 持续监控新文件\n"
             "• 视频坏帧、花帧、撕裂帧检测\n"
-            "• 多线程并发扫描 (v1.1新增)\n"
+            "• 多线程并发扫描\n"
             "• 批量扫描,实时进度\n"
             "• 详细报告导出\n\n"
             "技术:\n"
@@ -1314,8 +1332,28 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         main_frame = ttk.Frame(self.root, padding="10")
         main_frame.pack(fill=tk.BOTH, expand=True)
         
+        # ========== 创建 Notebook（模式切换） ==========
+        self.notebook = ttk.Notebook(main_frame)
+        self.notebook.pack(fill=tk.BOTH, expand=True)
+        
+        # 创建手动模式 Tab
+        manual_tab = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(manual_tab, text="手动模式")
+        
+        # 创建自动监控模式 Tab
+        auto_tab = ttk.Frame(self.notebook, padding="10")
+        self.notebook.add(auto_tab, text="自动监控")
+        
+        # ========== 手动模式 UI ==========
+        self._create_manual_mode_ui(manual_tab)
+        
+        # ========== 自动监控模式 UI ==========
+        self._create_auto_mode_ui(auto_tab)
+    
+    def _create_manual_mode_ui(self, parent):
+        """创建手动模式 UI"""
         # ========== 路径选择 ==========
-        path_frame = ttk.LabelFrame(main_frame, text="扫描路径", padding="5")
+        path_frame = ttk.LabelFrame(parent, text="扫描路径", padding="5")
         path_frame.pack(fill=tk.X, pady=(0, 10))
         
         path_input_frame = ttk.Frame(path_frame)
@@ -1330,7 +1368,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.browse_button.pack(side=tk.LEFT, padx=(0, 5))
         
         # ========== 扫描选项 ==========
-        options_frame = ttk.LabelFrame(main_frame, text="扫描选项", padding="5")
+        options_frame = ttk.LabelFrame(parent, text="扫描选项", padding="5")
         options_frame.pack(fill=tk.X, pady=(0, 10))
         
         # 递归扫描
@@ -1341,7 +1379,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         ttk.Label(options_frame, text="检测模式: 默认 FAST", foreground='gray').pack(side=tk.LEFT)
         
         # ========== 检测参数 ==========
-        params_frame = ttk.LabelFrame(main_frame, text="检测参数", padding="5")
+        params_frame = ttk.LabelFrame(parent, text="检测参数", padding="5")
         params_frame.pack(fill=tk.X, pady=(0, 10))
         
         # 参数行
@@ -1352,7 +1390,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         ttk.Label(params_row, text="(自动检测视频解码错误和画面异常)", foreground='gray').pack(side=tk.LEFT)
         
         # ========== 控制按钮 ==========
-        control_frame = ttk.Frame(main_frame)
+        control_frame = ttk.Frame(parent)
         control_frame.pack(fill=tk.X, pady=(0, 10))
         
         self.start_button = ttk.Button(control_frame, text="开始扫描", command=self._start_scan, width=15)
@@ -1367,7 +1405,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.export_log_button.pack(side=tk.LEFT, padx=(0, 10))
         
         # ========== 进度显示 ==========
-        progress_frame = ttk.LabelFrame(main_frame, text="扫描进度", padding="5")
+        progress_frame = ttk.LabelFrame(parent, text="扫描进度", padding="5")
         progress_frame.pack(fill=tk.X, pady=(0, 10))
         
         # 进度信息
@@ -1404,7 +1442,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.time_label.pack(side=tk.LEFT, padx=(20, 0))
         
         # ========== 结果列表 ==========
-        result_frame = ttk.LabelFrame(main_frame, text="检测结果", padding="5")
+        result_frame = ttk.LabelFrame(parent, text="检测结果", padding="5")
         result_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
         
         # 创建 Treeview
@@ -1437,6 +1475,118 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         
         # 双击查看详情
         self.result_tree.bind('<Double-1>', self._show_detail)
+    
+    def _create_auto_mode_ui(self, parent):
+        """创建自动监控模式 UI"""
+        # ========== 监控路径选择 ==========
+        monitor_path_frame = ttk.LabelFrame(parent, text="监控路径", padding="5")
+        monitor_path_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        monitor_path_input_frame = ttk.Frame(monitor_path_frame)
+        monitor_path_input_frame.pack(fill=tk.X)
+        
+        ttk.Label(monitor_path_input_frame, text="路径:").pack(side=tk.LEFT, padx=(0, 5))
+        
+        monitor_path_entry = ttk.Entry(monitor_path_input_frame, textvariable=self.monitor_path, width=60)
+        monitor_path_entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 5))
+        
+        self.monitor_browse_button = ttk.Button(monitor_path_input_frame, text="浏览...", command=self._browse_monitor_path)
+        self.monitor_browse_button.pack(side=tk.LEFT, padx=(0, 5))
+        
+        # ========== 监控选项 ==========
+        monitor_options_frame = ttk.LabelFrame(parent, text="监控选项", padding="5")
+        monitor_options_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        # 递归监控
+        self.monitor_recursive_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(monitor_options_frame, text="递归监控子目录", variable=self.monitor_recursive_var).pack(side=tk.LEFT, padx=(0, 20))
+        
+        # 监控间隔
+        ttk.Label(monitor_options_frame, text="监控间隔:").pack(side=tk.LEFT, padx=(0, 5))
+        self.monitor_interval_var = tk.IntVar(value=10)
+        interval_spinbox = ttk.Spinbox(monitor_options_frame, from_=5, to=60, textvariable=self.monitor_interval_var, width=5)
+        interval_spinbox.pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Label(monitor_options_frame, text="秒").pack(side=tk.LEFT)
+        
+        # ========== 控制按钮 ==========
+        monitor_control_frame = ttk.Frame(parent)
+        monitor_control_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        self.toggle_monitor_button = ttk.Button(monitor_control_frame, text="启动监控", command=self._toggle_monitor, width=15)
+        self.toggle_monitor_button.pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.clear_monitor_button = ttk.Button(monitor_control_frame, text="清空结果", command=self._clear_monitor_results, width=15)
+        self.clear_monitor_button.pack(side=tk.LEFT, padx=(0, 10))
+        
+        self.export_monitor_button = ttk.Button(monitor_control_frame, text="导出报告", command=self._export_monitor_report, width=15, state='disabled')
+        self.export_monitor_button.pack(side=tk.LEFT, padx=(0, 10))
+        
+        # ========== 监控状态 ==========
+        monitor_status_frame = ttk.LabelFrame(parent, text="监控状态", padding="5")
+        monitor_status_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        status_grid = ttk.Frame(monitor_status_frame)
+        status_grid.pack(fill=tk.X)
+        
+        # 状态标签
+        self.monitor_status_label = ttk.Label(status_grid, text="状态: 未启动", font=('Arial', 10, 'bold'))
+        self.monitor_status_label.grid(row=0, column=0, columnspan=4, sticky=tk.W, pady=5)
+        
+        self.monitor_scanned_label = ttk.Label(status_grid, text="已扫描: 0 个文件")
+        self.monitor_scanned_label.grid(row=1, column=0, sticky=tk.W, padx=(0, 20), pady=2)
+        
+        self.monitor_issue_label = ttk.Label(status_grid, text="发现问题: 0 个", foreground='red')
+        self.monitor_issue_label.grid(row=1, column=1, sticky=tk.W, padx=(0, 20), pady=2)
+        
+        self.monitor_last_check_label = ttk.Label(status_grid, text="上次检查: -")
+        self.monitor_last_check_label.grid(row=1, column=2, sticky=tk.W, pady=2)
+        
+        self.monitor_uptime_label = ttk.Label(status_grid, text="运行时长: -")
+        self.monitor_uptime_label.grid(row=1, column=3, sticky=tk.W, padx=(20, 0), pady=2)
+        
+        # ========== 实时日志 ==========
+        monitor_log_frame = ttk.LabelFrame(parent, text="监控日志", padding="5")
+        monitor_log_frame.pack(fill=tk.X, pady=(0, 10))
+        
+        self.monitor_log_text = scrolledtext.ScrolledText(monitor_log_frame, height=8, wrap=tk.WORD, state='disabled')
+        self.monitor_log_text.pack(fill=tk.BOTH, expand=True)
+        
+        # ========== 监控结果列表 ==========
+        monitor_result_frame = ttk.LabelFrame(parent, text="监控结果", padding="5")
+        monitor_result_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        
+        # 创建 Treeview
+        columns = ('file', 'type', 'size', 'status', 'issues', 'timecodes', 'time')
+        self.monitor_result_tree = ttk.Treeview(monitor_result_frame, columns=columns, show='headings', height=10)
+        
+        # 设置列
+        self.monitor_result_tree.heading('file', text='文件名')
+        self.monitor_result_tree.heading('type', text='类型')
+        self.monitor_result_tree.heading('size', text='大小')
+        self.monitor_result_tree.heading('status', text='状态')
+        self.monitor_result_tree.heading('issues', text='问题')
+        self.monitor_result_tree.heading('timecodes', text='时间码')
+        self.monitor_result_tree.heading('time', text='检测时间')
+        
+        self.monitor_result_tree.column('file', width=250, minwidth=200)
+        self.monitor_result_tree.column('type', width=50, minwidth=40)
+        self.monitor_result_tree.column('size', width=70, minwidth=50)
+        self.monitor_result_tree.column('status', width=50, minwidth=40)
+        self.monitor_result_tree.column('issues', width=200, minwidth=150)
+        self.monitor_result_tree.column('timecodes', width=180, minwidth=120)
+        self.monitor_result_tree.column('time', width=100, minwidth=80)
+        
+        # 滚动条
+        scrollbar_y = ttk.Scrollbar(monitor_result_frame, orient=tk.VERTICAL, command=self.monitor_result_tree.yview)
+        scrollbar_x = ttk.Scrollbar(monitor_result_frame, orient=tk.HORIZONTAL, command=self.monitor_result_tree.xview)
+        self.monitor_result_tree.configure(yscrollcommand=scrollbar_y.set, xscrollcommand=scrollbar_x.set)
+        
+        # 布局
+        self.monitor_result_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
+        
+        # 双击查看详情
+        self.monitor_result_tree.bind('<Double-1>', self._show_monitor_detail)
     
     def _browse_path(self):
         """浏览选择路径"""
@@ -2030,6 +2180,457 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             messagebox.showinfo("成功", f"运行日志已保存至:\n{file_path}")
         except Exception as e:
             messagebox.showerror("错误", f"导出运行日志失败: {e}")
+    
+    # ==================== 自动监控模式相关方法 ====================
+    
+    def _load_scanned_files(self):
+        """加载已扫描文件记录"""
+        try:
+            if self.scanned_files_db.exists():
+                with open(self.scanned_files_db, 'r', encoding='utf-8') as f:
+                    data = json.load(f)
+                    self.scanned_files_set = set(data.get('scanned_files', []))
+                    self._log(f"已加载 {len(self.scanned_files_set)} 个已扫描文件记录")
+        except Exception as e:
+            self._log(f"加载扫描记录失败: {e}", "WARN")
+            self.scanned_files_set = set()
+    
+    def _save_scanned_files(self):
+        """保存已扫描文件记录"""
+        try:
+            with self._monitor_lock:
+                data = {
+                    'scanned_files': list(self.scanned_files_set),
+                    'last_update': datetime.now().isoformat(),
+                    'total_count': len(self.scanned_files_set)
+                }
+            
+            with open(self.scanned_files_db, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            self._log(f"保存扫描记录失败: {e}", "ERROR")
+    
+    def _reset_scanned_files(self):
+        """重置已扫描文件记录"""
+        if messagebox.askyesno("确认", "确定要清空所有已扫描文件记录吗？\n\n这将导致所有文件都会被重新检测。"):
+            with self._monitor_lock:
+                self.scanned_files_set = set()
+            self._save_scanned_files()
+            self._log_monitor("已清空扫描记录")
+            messagebox.showinfo("成功", "扫描记录已清空")
+    
+    def _browse_monitor_path(self):
+        """浏览选择监控路径"""
+        path = filedialog.askdirectory(title="选择监控路径")
+        if path:
+            self.monitor_path.set(path)
+    
+    def _log_monitor(self, message: str, level: str = "INFO"):
+        """记录监控日志"""
+        timestamp = datetime.now().strftime('%H:%M:%S')
+        log_entry = f"[{timestamp}] [{level}] {message}"
+        
+        # 更新日志文本框
+        self.monitor_log_text.config(state='normal')
+        self.monitor_log_text.insert(tk.END, log_entry + "\n")
+        self.monitor_log_text.see(tk.END)
+        self.monitor_log_text.config(state='disabled')
+        
+        # 输出到控制台
+        print(f"[Monitor] {log_entry}", flush=True)
+    
+    def _toggle_monitor(self):
+        """切换监控状态"""
+        if self.is_monitoring:
+            self._stop_monitor()
+        else:
+            self._start_monitor()
+    
+    def _start_monitor(self):
+        """启动自动监控"""
+        path = self.monitor_path.get()
+        if not path:
+            messagebox.showwarning("警告", "请选择监控路径")
+            return
+        
+        if not Path(path).exists():
+            messagebox.showerror("错误", f"路径不存在: {path}")
+            return
+        
+        # 重置状态
+        self.is_monitoring = True
+        self.monitor_stop_event.clear()
+        self.monitor_start_time = time.time()
+        
+        # 注意：不清空已扫描文件集合，保留持久化记录
+        # 只清空当前会话的结果
+        self.monitor_results = []
+        self.monitor_count = 0
+        self.monitor_issue_count = 0
+        
+        # 更新按钮状态
+        self.toggle_monitor_button.config(text="停止监控")
+        self.monitor_browse_button.config(state='disabled')
+        self.export_monitor_button.config(state='disabled')
+        
+        # 更新状态标签
+        self.monitor_status_label.config(text="状态: 监控中...", foreground='green')
+        
+        # 清空日志
+        self.monitor_log_text.config(state='normal')
+        self.monitor_log_text.delete(1.0, tk.END)
+        self.monitor_log_text.config(state='disabled')
+        
+        self._log_monitor(f"启动监控: {path}")
+        self._log_monitor(f"监控间隔: {self.monitor_interval_var.get()} 秒")
+        self._log_monitor(f"递归模式: {'是' if self.monitor_recursive_var.get() else '否'}")
+        self._log_monitor(f"已记录文件: {len(self.scanned_files_set)} 个")
+        
+        # 启动监控线程
+        self.monitor_thread = threading.Thread(target=self._monitor_worker, args=(path,), daemon=True)
+        self.monitor_thread.start()
+        
+        # 启动运行时长更新
+        self._update_monitor_uptime()
+        
+        self._log_monitor("监控线程已启动")
+    
+    def _stop_monitor(self):
+        """停止自动监控"""
+        if self.is_monitoring:
+            self.monitor_stop_event.set()
+            self.is_monitoring = False
+            
+            # 更新按钮状态
+            self.toggle_monitor_button.config(text="启动监控")
+            self.monitor_browse_button.config(state='normal')
+            self.export_monitor_button.config(state='normal' if self.monitor_results else 'disabled')
+            
+            # 更新状态标签
+            self.monitor_status_label.config(text="状态: 已停止", foreground='orange')
+            
+            self._log_monitor("监控已停止")
+    
+    def _check_single_file(self, file_path: str) -> Optional[Dict[str, Any]]:
+        """检测单个文件（用于多线程）"""
+        if self.monitor_stop_event.is_set():
+            return None
+        
+        file_name = Path(file_path).name
+        self._log_monitor(f"检测文件: {file_name}")
+        
+        # 创建独立的检测器实例
+        local_checker = MediaChecker(
+            workers=1,
+            use_gpu=False,
+            scan_profile='fast',
+            issue_abort_threshold=10
+        )
+        
+        try:
+            result = local_checker.check_file(file_path, self.monitor_stop_event)
+            
+            if result:
+                # 线程安全地记录已扫描
+                with self._monitor_lock:
+                    self.scanned_files_set.add(file_path)
+                    self.monitor_results.append(result)
+                    self.monitor_count += 1
+                    
+                    if not result['passed']:
+                        self.monitor_issue_count += 1
+                        self._log_monitor(f"✗ 发现问题: {file_name}", "WARN")
+                    else:
+                        self._log_monitor(f"✓ 通过: {file_name}")
+                
+                # 保存记录
+                self._save_scanned_files()
+                
+                # 更新 UI（必须在主线程）
+                self.root.after(0, lambda r=result: self._update_monitor_result(r))
+                
+                return result
+        except Exception as e:
+            self._log_monitor(f"检测失败: {file_name} - {e}", "ERROR")
+            with self._monitor_lock:
+                self.scanned_files_set.add(file_path)
+            self._save_scanned_files()
+        
+        return None
+    
+    def _monitor_worker(self, path: str):
+        """监控工作线程"""
+        try:
+            video_exts = {'.mp4', '.mov', '.avi', '.mkv', '.mxf', '.wmv', '.flv', '.webm', '.m4v'}
+            scan_path = Path(path)
+            recursive = self.monitor_recursive_var.get()
+            interval = self.monitor_interval_var.get()
+            max_workers = 4  # 默认4个并行线程
+            
+            # 初始扫描：检测所有现有文件（排除已检测过的）
+            self._log_monitor("初始扫描现有文件...")
+            if recursive:
+                initial_files = [str(f) for f in scan_path.rglob('*') if f.suffix.lower() in video_exts and f.is_file()]
+            else:
+                initial_files = [str(f) for f in scan_path.glob('*') if f.suffix.lower() in video_exts and f.is_file()]
+            
+            # 过滤已检测文件
+            new_initial_files = [f for f in initial_files if f not in self.scanned_files_set]
+            
+            if new_initial_files:
+                self._log_monitor(f"发现 {len(new_initial_files)} 个未检测文件，使用 {max_workers} 个线程并行检测...")
+                
+                # 使用线程池并行检测
+                with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    # 提交所有任务
+                    future_to_file = {
+                        executor.submit(self._check_single_file, file_path): file_path 
+                        for file_path in new_initial_files
+                    }
+                    
+                    # 等待任务完成或被中断
+                    for future in as_completed(future_to_file):
+                        if self.monitor_stop_event.is_set():
+                            executor.shutdown(wait=False, cancel_futures=True)
+                            break
+                        
+                        try:
+                            future.result()  # 获取结果，触发异常（如果有）
+                        except Exception as e:
+                            file_path = future_to_file[future]
+                            self._log_monitor(f"任务异常: {Path(file_path).name} - {e}", "ERROR")
+                
+                self._log_monitor(f"初始扫描完成")
+            else:
+                self._log_monitor(f"所有 {len(initial_files)} 个文件已检测过，跳过")
+            
+            self.root.after(0, lambda: self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件"))
+            
+            # 开始监控循环
+            check_count = 0
+            while not self.monitor_stop_event.is_set():
+                check_count += 1
+                self._log_monitor(f"第 {check_count} 次检查...")
+                
+                # 获取当前文件列表
+                if recursive:
+                    current_files = [str(f) for f in scan_path.rglob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                else:
+                    current_files = [str(f) for f in scan_path.glob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                
+                # 找出新文件
+                new_files = [f for f in current_files if f not in self.scanned_files_set]
+                
+                if new_files:
+                    self._log_monitor(f"发现 {len(new_files)} 个新文件，并行检测中...")
+                    
+                    # 使用线程池并行检测新文件
+                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                        future_to_file = {
+                            executor.submit(self._check_single_file, file_path): file_path 
+                            for file_path in new_files
+                        }
+                        
+                        for future in as_completed(future_to_file):
+                            if self.monitor_stop_event.is_set():
+                                executor.shutdown(wait=False, cancel_futures=True)
+                                break
+                            
+                            try:
+                                future.result()
+                            except Exception as e:
+                                file_path = future_to_file[future]
+                                self._log_monitor(f"任务异常: {Path(file_path).name} - {e}", "ERROR")
+                else:
+                    self._log_monitor("未发现新文件")
+                
+                # 更新上次检查时间和扫描计数
+                last_check_time = datetime.now().strftime('%H:%M:%S')
+                self.root.after(0, lambda t=last_check_time: self.monitor_last_check_label.config(text=f"上次检查: {t}"))
+                self.root.after(0, lambda: self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件"))
+                
+                # 等待下一次检查
+                for _ in range(interval):
+                    if self.monitor_stop_event.is_set():
+                        break
+                    time.sleep(1)
+            
+            self._log_monitor("监控线程退出")
+            
+        except Exception as e:
+            error_trace = traceback.format_exc()
+            self._log_monitor(f"监控线程异常: {e}", "CRITICAL")
+            print(error_trace, flush=True)
+            self.root.after(0, lambda: messagebox.showerror("错误", f"监控异常: {e}"))
+            self.root.after(0, self._stop_monitor)
+    
+    def _update_monitor_uptime(self):
+        """更新监控运行时长"""
+        if not self.is_monitoring:
+            return
+        
+        elapsed = time.time() - self.monitor_start_time
+        hours = int(elapsed // 3600)
+        minutes = int((elapsed % 3600) // 60)
+        seconds = int(elapsed % 60)
+        
+        if hours > 0:
+            uptime_str = f"{hours}时{minutes}分{seconds}秒"
+        elif minutes > 0:
+            uptime_str = f"{minutes}分{seconds}秒"
+        else:
+            uptime_str = f"{seconds}秒"
+        
+        self.monitor_uptime_label.config(text=f"运行时长: {uptime_str}")
+        
+        # 每1秒更新一次
+        self.root.after(1000, self._update_monitor_uptime)
+    
+    def _update_monitor_result(self, result: Dict[str, Any]):
+        """更新监控结果"""
+        file_path = result['file']
+        file_name = Path(file_path).name
+        file_type = result.get('type', 'unknown')
+        
+        try:
+            file_size = os.path.getsize(file_path)
+        except Exception:
+            file_size = 0
+        
+        status = "✓ 通过" if result['passed'] else "✗ 问题"
+        issues = "; ".join(result.get('issues', []))
+        tc = result.get('details', {}).get('timecodes_summary', {})
+        timecodes = " | ".join(filter(None, [tc.get('bad_frames', ''), tc.get('glitch_frames', ''), tc.get('tearing_frames', '')]))
+        check_time = datetime.now().strftime('%H:%M:%S')
+        
+        # 添加到列表
+        item_id = self.monitor_result_tree.insert('', 0, values=(  # 插入到顶部
+            file_name,
+            file_type.upper(),
+            self._format_size(file_size),
+            status,
+            issues[:80] + "..." if len(issues) > 80 else issues,
+            timecodes[:100] + "..." if len(timecodes) > 100 else timecodes,
+            check_time
+        ))
+        
+        # 设置颜色
+        if not result['passed']:
+            self.monitor_result_tree.item(item_id, tags=('failed',))
+            self.monitor_result_tree.tag_configure('failed', foreground='red')
+        
+        # 更新统计
+        self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件")
+        self.monitor_issue_label.config(text=f"发现问题: {self.monitor_issue_count} 个")
+    
+    def _clear_monitor_results(self):
+        """清空监控结果"""
+        if messagebox.askyesno("确认", "确定要清空所有监控结果吗？"):
+            with self._monitor_lock:
+                self.monitor_results = []
+                self.scanned_files_set = set()
+                self.monitor_count = 0
+                self.monitor_issue_count = 0
+            
+            # 清空列表
+            for item in self.monitor_result_tree.get_children():
+                self.monitor_result_tree.delete(item)
+            
+            # 更新统计
+            self.monitor_scanned_label.config(text="已扫描: 0 个文件")
+            self.monitor_issue_label.config(text="发现问题: 0 个")
+            
+            self._log_monitor("已清空监控结果")
+    
+    def _export_monitor_report(self):
+        """导出监控报告"""
+        if not self.monitor_results:
+            messagebox.showwarning("警告", "没有监控结果")
+            return
+        
+        # 选择保存路径
+        file_path = filedialog.asksaveasfilename(
+            title="保存监控报告",
+            defaultextension=".txt",
+            filetypes=[("文本文件", "*.txt"), ("所有文件", "*.*")]
+        )
+        
+        if not file_path:
+            return
+        
+        try:
+            # 生成报告
+            total = len(self.monitor_results)
+            passed = sum(1 for r in self.monitor_results if r['passed'])
+            failed = total - passed
+            
+            monitor_duration = time.time() - self.monitor_start_time if self.monitor_start_time > 0 else 0
+            
+            with open(file_path, 'w', encoding='utf-8') as f:
+                f.write("=" * 80 + "\n")
+                f.write("媒体素材自动监控报告\n")
+                f.write(f"生成时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+                f.write("=" * 80 + "\n\n")
+                f.write(f"监控路径: {self.monitor_path.get()}\n")
+                f.write(f"监控时长: {self._format_duration(monitor_duration)}\n")
+                f.write(f"扫描文件: {len(self.scanned_files_set)} 个\n")
+                f.write(f"检测结果: {total} 个\n")
+                f.write(f"通过: {passed} 个\n")
+                f.write(f"问题: {failed} 个\n\n")
+                
+                if failed > 0:
+                    f.write("-" * 80 + "\n")
+                    f.write("问题文件详情:\n")
+                    f.write("-" * 80 + "\n\n")
+                    
+                    for result in self.monitor_results:
+                        if not result['passed']:
+                            f.write(f"文件: {result['file']}\n")
+                            f.write(f"类型: {result['type']}\n")
+                            f.write(f"检测时间: {result['timestamp']}\n")
+                            
+                            if result['issues']:
+                                f.write("问题:\n")
+                                for issue in result['issues']:
+                                    f.write(f"  - {issue}\n")
+                            
+                            timecodes = result.get('details', {}).get('timecodes_summary', {})
+                            if any(timecodes.values()):
+                                f.write("时间码:\n")
+                                if timecodes.get('bad_frames'):
+                                    f.write(f"  - 坏帧: {timecodes['bad_frames']}\n")
+                                if timecodes.get('glitch_frames'):
+                                    f.write(f"  - 花帧: {timecodes['glitch_frames']}\n")
+                                if timecodes.get('tearing_frames'):
+                                    f.write(f"  - 撕裂帧: {timecodes['tearing_frames']}\n")
+                            
+                            f.write("\n")
+                
+                f.write("=" * 80 + "\n")
+                f.write("监控报告结束\n")
+                f.write("=" * 80 + "\n")
+            
+            self._log_monitor(f"报告已导出: {file_path}")
+            messagebox.showinfo("成功", f"监控报告已保存至:\n{file_path}")
+            
+        except Exception as e:
+            messagebox.showerror("错误", f"导出失败: {e}")
+    
+    def _show_monitor_detail(self, event):
+        """显示监控结果详情"""
+        selection = self.monitor_result_tree.selection()
+        if not selection:
+            return
+        
+        item = selection[0]
+        values = self.monitor_result_tree.item(item, 'values')
+        file_name = values[0]
+        
+        # 查找完整结果
+        for result in self.monitor_results:
+            if Path(result['file']).name == file_name:
+                self._show_detail_dialog(result)
+                break
 
 
 def main():
