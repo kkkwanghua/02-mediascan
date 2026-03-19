@@ -1759,6 +1759,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
     
     def _check_single_file(self, file_path: str) -> Optional[Dict[str, Any]]:
         """检查单个文件（供线程池调用）- 每个线程使用独立的 MediaChecker 实例"""
+        # 第一次检查：快速返回
         if self.stop_event.is_set():
             return None
         
@@ -1770,11 +1771,18 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             issue_abort_threshold=10
         )
         
-        # 将 checker 添加到活跃列表
+        # 将 checker 添加到活跃列表（加锁）
         with self._checkers_lock:
+            # 第二次检查：确保在添加到列表前没有被停止
+            if self.stop_event.is_set():
+                return None
             self._active_checkers.append(local_checker)
         
         try:
+            # 第三次检查：在启动 ffmpeg 前
+            if self.stop_event.is_set():
+                return None
+                
             file_size = self.file_sizes.get(file_path, 0)
             self._log(f"检测文件: {Path(file_path).name} ({self._format_size(file_size)})")
             
@@ -2362,6 +2370,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
     
     def _check_single_file(self, file_path: str) -> Optional[Dict[str, Any]]:
         """检测单个文件（用于多线程）"""
+        # 第一次检查：快速返回
         if self.monitor_stop_event.is_set():
             return None
         
@@ -2376,11 +2385,18 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             issue_abort_threshold=10
         )
         
-        # 将 checker 添加到活跃列表
+        # 将 checker 添加到活跃列表（加锁）
         with self._monitor_checkers_lock:
+            # 第二次检查：确保在添加到列表前没有被停止
+            if self.monitor_stop_event.is_set():
+                return None
             self._monitor_active_checkers.append(local_checker)
         
         try:
+            # 第三次检查：在启动 ffmpeg 前
+            if self.monitor_stop_event.is_set():
+                return None
+                
             result = local_checker.check_file(file_path, self.monitor_stop_event)
             
             if result:
