@@ -2275,9 +2275,6 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.monitor_log_text.insert(tk.END, log_entry + "\n")
         self.monitor_log_text.see(tk.END)
         self.monitor_log_text.config(state='disabled')
-        
-        # 输出到控制台
-        print(f"[Monitor] {log_entry}", flush=True)
     
     def _toggle_monitor(self):
         """切换监控状态"""
