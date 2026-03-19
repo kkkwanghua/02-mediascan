@@ -270,28 +270,12 @@ class MediaChecker:
             if os.name != 'nt':
                 try:
                     pgid = os.getpgid(process.pid)
-                    os.killpg(pgid, signal.SIGTERM)
-                    # 等待进程终止，最多3秒
-                    for _ in range(30):
-                        try:
-                            os.killpg(pgid, 0)  # 检查进程是否还存在
-                            time.sleep(0.1)
-                        except OSError:
-                            break  # 进程已终止
-                    else:
-                        # 进程未响应 SIGTERM，使用 SIGKILL
-                        try:
-                            os.killpg(pgid, signal.SIGKILL)
-                        except OSError:
-                            pass
+                    # 直接使用 SIGKILL 强制终止，不等待
+                    os.killpg(pgid, signal.SIGKILL)
                 except OSError:
                     pass
             else:
-                process.terminate()
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+                process.kill()
         except Exception:
             try:
                 process.kill()
