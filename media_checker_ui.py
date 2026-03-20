@@ -1084,7 +1084,7 @@ class MediaCheckerGUI:
     
     def __init__(self, root):
         self.root = root
-        self.root.title("媒体素材检测工具 v1.2.0")
+        self.root.title("媒体素材检测工具 v1.3.0")
         self.root.geometry("900x700")
         self.root.minsize(800, 600)
         

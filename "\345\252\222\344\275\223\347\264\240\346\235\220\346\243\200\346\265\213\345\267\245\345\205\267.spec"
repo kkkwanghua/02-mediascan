@@ -44,8 +44,8 @@ coll = COLLECT(
 )
 app = BUNDLE(
     coll,
-    name='媒体素材检测工具_v1.2.app',
+    name='媒体素材检测工具_v1.3.app',
     icon='icon_v1.1.icns',
-    bundle_identifier='com.mediascan.v1.2',
-    version='1.2',
+    bundle_identifier='com.mediascan.v1.3',
+    version='1.3',
 )
