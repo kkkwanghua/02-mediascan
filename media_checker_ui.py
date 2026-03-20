@@ -1827,10 +1827,24 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             
             self._log(f"开始收集文件列表: {path}, recursive={recursive}")
             
+            # 过滤函数：排除 macOS 资源派生文件（._开头）和其他隐藏文件
+            def is_valid_video(f):
+                if not f.is_file():
+                    return False
+                if f.suffix.lower() not in video_exts:
+                    return False
+                # 排除 macOS 资源派生文件（以 ._ 开头）
+                if f.name.startswith('._'):
+                    return False
+                # 排除其他隐藏文件（以 . 开头）
+                if f.name.startswith('.'):
+                    return False
+                return True
+            
             if recursive:
-                files = [str(f) for f in scan_path.rglob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                files = [str(f) for f in scan_path.rglob('*') if is_valid_video(f)]
             else:
-                files = [str(f) for f in scan_path.glob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                files = [str(f) for f in scan_path.glob('*') if is_valid_video(f)]
             
             if not files:
                 self._log("未找到视频文件", "WARN")
@@ -2443,12 +2457,26 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             interval = self.monitor_interval_var.get()
             max_workers = 4  # 默认4个并行线程
             
+            # 过滤函数：排除 macOS 资源派生文件（._开头）和其他隐藏文件
+            def is_valid_video(f):
+                if not f.is_file():
+                    return False
+                if f.suffix.lower() not in video_exts:
+                    return False
+                # 排除 macOS 资源派生文件（以 ._ 开头）
+                if f.name.startswith('._'):
+                    return False
+                # 排除其他隐藏文件（以 . 开头）
+                if f.name.startswith('.'):
+                    return False
+                return True
+            
             # 初始扫描：检测所有现有文件（排除已检测过的）
             self._log_monitor("初始扫描现有文件...")
             if recursive:
-                initial_files = [str(f) for f in scan_path.rglob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                initial_files = [str(f) for f in scan_path.rglob('*') if is_valid_video(f)]
             else:
-                initial_files = [str(f) for f in scan_path.glob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                initial_files = [str(f) for f in scan_path.glob('*') if is_valid_video(f)]
             
             # 过滤已检测文件
             new_initial_files = [f for f in initial_files if f not in self.scanned_files_set]
@@ -2490,9 +2518,9 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 
                 # 获取当前文件列表
                 if recursive:
-                    current_files = [str(f) for f in scan_path.rglob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                    current_files = [str(f) for f in scan_path.rglob('*') if is_valid_video(f)]
                 else:
-                    current_files = [str(f) for f in scan_path.glob('*') if f.suffix.lower() in video_exts and f.is_file()]
+                    current_files = [str(f) for f in scan_path.glob('*') if is_valid_video(f)]
                 
                 # 找出新文件
                 new_files = [f for f in current_files if f not in self.scanned_files_set]
