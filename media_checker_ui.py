@@ -98,12 +98,12 @@ class FFmpegInstaller:
         return False
     
     @staticmethod
-    def install_ffmpeg(parent=None) -> bool:
+    def install_ffmpeg(parent=None, silent: bool = False) -> bool:
         """仅使用项目内置静态安装包安装 FFmpeg/FFprobe。"""
-        return FFmpegInstaller._install_from_local(parent)
+        return FFmpegInstaller._install_from_local(parent, silent=silent)
 
     @staticmethod
-    def _install_from_local(parent=None) -> bool:
+    def _install_from_local(parent=None, silent: bool = False) -> bool:
         """从项目内置安装包安装 FFmpeg"""
         if getattr(sys, 'frozen', False):
             resource_dir = Path(sys._MEIPASS)
@@ -123,11 +123,12 @@ class FFmpegInstaller:
                         package_files.append(f)
 
         if not package_files:
-            messagebox.showerror(
-                "未找到安装包",
-                f"未在以下目录找到 FFmpeg 安装包:\n{packages_dir}\n\n"
-                "请将 FFmpeg 压缩包 (.zip/.tar.gz) 放到该目录下"
-            )
+            if not silent:
+                messagebox.showerror(
+                    "未找到安装包",
+                    f"未在以下目录找到 FFmpeg 安装包:\n{packages_dir}\n\n"
+                    "请将 FFmpeg 压缩包 (.zip/.tar.gz) 放到该目录下"
+                )
             return False
 
         # 处理所有找到的安装包
@@ -144,13 +145,16 @@ class FFmpegInstaller:
         ffprobe_exe = ffmpeg_dir / ('ffprobe.exe' if platform.system() == 'Windows' else 'ffprobe')
 
         if ffmpeg_exe.exists() and ffprobe_exe.exists():
-            messagebox.showinfo("成功", f"FFmpeg 安装成功!\n安装位置: {ffmpeg_dir}")
+            if not silent:
+                messagebox.showinfo("成功", f"FFmpeg 安装成功!\n安装位置: {ffmpeg_dir}")
             return True
         elif ffmpeg_exe.exists():
-            messagebox.showerror("失败", f"仅安装到 ffmpeg，缺少 ffprobe\n安装位置: {ffmpeg_dir}")
+            if not silent:
+                messagebox.showerror("失败", f"仅安装到 ffmpeg，缺少 ffprobe\n安装位置: {ffmpeg_dir}")
             return False
         else:
-            messagebox.showerror("失败", "FFmpeg 安装失败,请检查安装包是否正确")
+            if not silent:
+                messagebox.showerror("失败", "FFmpeg 安装失败,请检查安装包是否正确")
             return False
 
     @staticmethod
@@ -566,7 +570,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 2. 检查离线 FFmpeg/FFprobe 是否已安装
         if not FFmpegInstaller.check_ffmpeg():
             self._log("检测到 FFmpeg/FFprobe 缺失，开始自动离线安装")
-            success = FFmpegInstaller.install_ffmpeg(self.root)
+            success = FFmpegInstaller.install_ffmpeg(self.root, silent=True)
             if success and FFmpegInstaller.check_ffmpeg():
                 self.checker = MediaChecker(
                     workers=4,
@@ -577,11 +581,11 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 self._log("FFmpeg/FFprobe 自动离线安装成功")
             else:
                 self.start_button.config(state='disabled')
-                messagebox.showerror(
-                    "缺少依赖",
-                    "FFmpeg/FFprobe 自动离线安装失败。\n\n"
-                    "请确认 ffmpeg_packages 目录中包含可用的静态安装包。"
+                self._log(
+                    "FFmpeg/FFprobe 自动离线安装失败，请确认 ffmpeg_packages 目录中包含可用的静态安装包。",
+                    "ERROR",
                 )
+                self.status_label.config(text="依赖安装失败")
         else:
             # FFmpeg 已安装,正常初始化
             try:
