@@ -28,6 +28,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, scrolledtext
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+from version import VERSION
+
 # 内存监控
 def get_memory_usage_mb() -> float:
     """获取当前进程内存使用量(MB)"""
@@ -50,42 +52,12 @@ def get_memory_usage_mb() -> float:
 # 导入核心检测模块
 from media_checker import MediaChecker
 
-
-# 修复 SSL 证书验证问题
-def create_ssl_context():
-    """创建 SSL 上下文,忽略证书验证"""
-    try:
-        # 尝试创建未验证的 SSL 上下文
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        return ctx
-    except Exception:
-        return None
-
-
 class FFmpegInstaller:
     """FFmpeg 安装管理器"""
     
-    # 静态编译版本下载链接
-    STATIC_DOWNLOAD_URLS = {
-        'Darwin': {
-            'intel': 'https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip',
-            'arm': 'https://evermeet.cx/ffmpeg/getrelease/ffmpeg/zip'
-        },
-        'Linux': {
-            'x86_64': 'https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz',
-            'arm': 'https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-armhf-static.tar.xz'
-        },
-        'Windows': {
-            'x86_64': 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
-            'x86': 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win32-gpl.zip'
-        }
-    }
-    
     @staticmethod
     def check_ffmpeg() -> bool:
-        """检查离线安装的 FFmpeg/FFprobe 是否可用"""
+        """检查内置离线 FFmpeg/FFprobe 是否可用。"""
         return FFmpegInstaller.check_local_ffmpeg()
     
     @staticmethod
@@ -101,60 +73,6 @@ class FFmpegInstaller:
         elif machine in ['i386', 'i686', 'x86']:
             return 'x86'
         return 'x86_64'  # 默认
-    
-    @staticmethod
-    def get_install_command() -> Tuple[Optional[str], Optional[str]]:
-        """
-        获取安装命令
-        
-        Returns:
-            (package_manager, install_command)
-        """
-        system = platform.system()
-        
-        if system == 'Darwin':  # macOS
-            # 检查是否有 brew
-            try:
-                subprocess.run(['brew', '--version'], capture_output=True, timeout=5)
-                return 'Homebrew', 'brew install ffmpeg'
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                return None, None
-        
-        elif system == 'Linux':
-            # 检测包管理器
-            package_managers = {
-                'apt-get': ('APT', 'sudo apt-get update && sudo apt-get install -y ffmpeg'),
-                'yum': ('YUM', 'sudo yum install -y ffmpeg'),
-                'dnf': ('DNF', 'sudo dnf install -y ffmpeg'),
-                'pacman': ('Pacman', 'sudo pacman -S --noconfirm ffmpeg'),
-            }
-            
-            for pm, (name, cmd) in package_managers.items():
-                try:
-                    subprocess.run([pm, '--version'], capture_output=True, timeout=5)
-                    return name, cmd
-                except (FileNotFoundError, subprocess.TimeoutExpired):
-                    continue
-            
-            return None, None
-        
-        elif system == 'Windows':
-            # Windows 需要 winget 或 chocolatey
-            try:
-                subprocess.run(['winget', '--version'], capture_output=True, timeout=5)
-                return 'Winget', 'winget install ffmpeg'
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                pass
-            
-            try:
-                subprocess.run(['choco', '--version'], capture_output=True, timeout=5)
-                return 'Chocolatey', 'choco install ffmpeg'
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                pass
-            
-            return None, None
-        
-        return None, None
     
     @staticmethod
     def get_local_ffmpeg_dir() -> Path:
@@ -180,592 +98,9 @@ class FFmpegInstaller:
         return False
     
     @staticmethod
-    def install_static_ffmpeg(parent=None, progress_callback=None) -> bool:
-        """
-        安装静态编译的 FFmpeg
-        
-        Args:
-            parent: 父窗口
-            progress_callback: 进度回调函数
-        
-        Returns:
-            是否成功
-        """
-        system = platform.system()
-        arch = FFmpegInstaller.get_system_arch()
-        
-        # 获取下载链接
-        if system not in FFmpegInstaller.STATIC_DOWNLOAD_URLS:
-            if progress_callback:
-                progress_callback(f"✗ 不支持的操作系统: {system}")
-            return False
-        
-        arch_key = arch if arch in FFmpegInstaller.STATIC_DOWNLOAD_URLS[system] else list(FFmpegInstaller.STATIC_DOWNLOAD_URLS[system].keys())[0]
-        download_url = FFmpegInstaller.STATIC_DOWNLOAD_URLS[system][arch_key]
-        
-        if progress_callback:
-            progress_callback(f"系统: {system} {arch}")
-            progress_callback(f"下载地址: {download_url}")
-        
-        # 创建安装目录
-        ffmpeg_dir = FFmpegInstaller.get_local_ffmpeg_dir()
-        ffmpeg_dir.mkdir(parents=True, exist_ok=True)
-        
-        try:
-            if progress_callback:
-                progress_callback("正在下载 FFmpeg...")
-            
-            # 下载文件
-            download_path = ffmpeg_dir / 'ffmpeg_download'
-            
-            def download_with_progress(url, dest):
-                """带进度的下载"""
-                try:
-                    if progress_callback:
-                        progress_callback("连接服务器...")
-                    
-                    # 创建 SSL 上下文
-                    ssl_context = create_ssl_context()
-                    
-                    # 创建请求
-                    request = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-                    
-                    # 打开 URL
-                    if ssl_context:
-                        response = urllib.request.urlopen(request, timeout=60, context=ssl_context)
-                    else:
-                        response = urllib.request.urlopen(request, timeout=60)
-                    
-                    total_size = int(response.headers.get('content-length', 0))
-                    
-                    if progress_callback:
-                        if total_size > 0:
-                            size_mb = total_size / (1024 * 1024)
-                            progress_callback(f"文件大小: {size_mb:.1f} MB")
-                        else:
-                            progress_callback("开始下载...")
-                    
-                    block_size = 8192
-                    downloaded = 0
-                    
-                    with open(dest, 'wb') as f:
-                        while True:
-                            buffer = response.read(block_size)
-                            if not buffer:
-                                break
-                            downloaded += len(buffer)
-                            f.write(buffer)
-                            
-                            if progress_callback and total_size > 0:
-                                percent = (downloaded / total_size) * 100
-                                if int(percent) % 10 == 0:  # 每10%更新一次
-                                    progress_callback(f"下载中... {percent:.1f}%")
-                    
-                    if progress_callback:
-                        progress_callback("✓ 下载完成")
-                    
-                except urllib.error.URLError as e:
-                    if progress_callback:
-                        progress_callback(f"✗ 网络错误: {e}")
-                        progress_callback("提示: 可能需要检查网络或使用 VPN")
-                    raise
-                except Exception as e:
-                    if progress_callback:
-                        progress_callback(f"✗ 下载失败: {e}")
-                    raise
-            
-            download_with_progress(download_url, download_path)
-            
-            if progress_callback:
-                progress_callback("正在解压...")
-            
-            # 解压文件
-            extracted = False
-            
-            # 尝试 ZIP 格式
-            if download_path.suffix == '.zip' or str(download_path).endswith('.zip'):
-                try:
-                    with zipfile.ZipFile(download_path, 'r') as zip_ref:
-                        if progress_callback:
-                            progress_callback(f"ZIP 文件包含 {len(zip_ref.namelist())} 个文件")
-                        
-                        # 查找 ffmpeg 可执行文件
-                        for member in zip_ref.namelist():
-                            if 'ffmpeg' in member.lower() and (member.endswith('ffmpeg') or member.endswith('ffmpeg.exe')):
-                                if progress_callback:
-                                    progress_callback(f"找到: {member}")
-                                
-                                # 提取到目标目录
-                                source = zip_ref.open(member)
-                                target = ffmpeg_dir / ('ffmpeg.exe' if platform.system() == 'Windows' else 'ffmpeg')
-                                with open(target, 'wb') as f:
-                                    f.write(source.read())
-                                
-                                # 设置可执行权限
-                                if platform.system() != 'Windows':
-                                    os.chmod(target, 0o755)
-                                
-                                extracted = True
-                                if progress_callback:
-                                    progress_callback("✓ 解压完成")
-                                break
-                except Exception as e:
-                    if progress_callback:
-                        progress_callback(f"ZIP 解压失败: {e}")
-            
-            # 尝试 TAR 格式
-            if not extracted and (download_path.suffix in ['.tar', '.xz', '.gz'] or str(download_path).endswith(('.tar.xz', '.tar.gz'))):
-                try:
-                    with tarfile.open(download_path, 'r:*') as tar_ref:
-                        if progress_callback:
-                            progress_callback(f"TAR 文件包含 {len(tar_ref.getmembers())} 个文件")
-                        
-                        for member in tar_ref.getmembers():
-                            if member.name.endswith('ffmpeg') and member.isfile():
-                                if progress_callback:
-                                    progress_callback(f"找到: {member.name}")
-                                
-                                # 提取文件
-                                member.name = 'ffmpeg'
-                                tar_ref.extract(member, ffmpeg_dir)
-                                
-                                # 设置可执行权限
-                                ffmpeg_exe = ffmpeg_dir / 'ffmpeg'
-                                if ffmpeg_exe.exists():
-                                    os.chmod(ffmpeg_exe, 0o755)
-                                    extracted = True
-                                    if progress_callback:
-                                        progress_callback("✓ 解压完成")
-                                    break
-                except Exception as e:
-                    if progress_callback:
-                        progress_callback(f"TAR 解压失败: {e}")
-            
-            # 清理下载文件
-            if download_path.exists():
-                try:
-                    download_path.unlink()
-                    if progress_callback:
-                        progress_callback("✓ 清理临时文件")
-                except Exception:
-                    pass
-            
-            if not extracted:
-                if progress_callback:
-                    progress_callback("✗ 未找到 ffmpeg 可执行文件")
-                return False
-            
-            # 验证安装
-            if progress_callback:
-                progress_callback("正在验证安装...")
-            
-            if FFmpegInstaller.check_local_ffmpeg():
-                if progress_callback:
-                    progress_callback(f"✓ 安装成功!")
-                    progress_callback(f"安装位置: {ffmpeg_dir}")
-                return True
-            else:
-                if progress_callback:
-                    progress_callback("✗ 验证失败")
-                return False
-                
-        except Exception as e:
-            if progress_callback:
-                progress_callback(f"✗ 安装失败: {e}")
-            return False
-    
-    @staticmethod
-    def install_via_pip(parent=None, progress_callback=None) -> bool:
-        """
-        通过 pip 安装 imageio-ffmpeg (轻量级 FFmpeg)
-        
-        Args:
-            parent: 父窗口
-            progress_callback: 进度回调函数
-        
-        Returns:
-            是否成功
-        """
-        try:
-            if progress_callback:
-                progress_callback("正在通过 pip 安装 imageio-ffmpeg...")
-            
-            # 安装 imageio-ffmpeg
-            result = subprocess.run(
-                [sys.executable, '-m', 'pip', 'install', 'imageio-ffmpeg'],
-                capture_output=True,
-                text=True,
-                timeout=120
-            )
-            
-            if result.returncode == 0:
-                # 获取 imageio-ffmpeg 路径
-                try:
-                    import imageio_ffmpeg
-                    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
-                    
-                    # 创建符号链接或复制到本地目录
-                    ffmpeg_dir = FFmpegInstaller.get_local_ffmpeg_dir()
-                    ffmpeg_dir.mkdir(parents=True, exist_ok=True)
-                    
-                    target = ffmpeg_dir / ('ffmpeg.exe' if platform.system() == 'Windows' else 'ffmpeg')
-                    
-                    if not target.exists():
-                        shutil.copy(ffmpeg_exe, target)
-                        if platform.system() != 'Windows':
-                            os.chmod(target, 0o755)
-                    
-                    if FFmpegInstaller.check_local_ffmpeg():
-                        if progress_callback:
-                            progress_callback("✓ 安装成功!")
-                        return True
-                    else:
-                        if progress_callback:
-                            progress_callback("✗ 安装失败")
-                        return False
-                        
-                except ImportError:
-                    if progress_callback:
-                        progress_callback("✗ imageio-ffmpeg 安装失败")
-                    return False
-            else:
-                if progress_callback:
-                    progress_callback(f"✗ pip 安装失败: {result.stderr}")
-                return False
-                
-        except Exception as e:
-            if progress_callback:
-                progress_callback(f"✗ 安装失败: {e}")
-            return False
-    
-    @staticmethod
-    def show_install_options(parent=None) -> Tuple[Optional[str], bool]:
-        """
-        显示安装选项对话框
-        
-        Returns:
-            (选择的安装方式, 是否继续)
-        """
-        system = platform.system()
-        
-        # 创建选择对话框
-        dialog = tk.Toplevel(parent)
-        dialog.title("选择 FFmpeg 安装方式")
-        dialog.geometry("550x450")
-        dialog.transient(parent)
-        dialog.grab_set()
-        
-        result = {'choice': None}
-        
-        # 创建共享的 StringVar
-        choice_var = tk.StringVar(value='static')  # 默认选择静态版本
-        
-        # 说明文字
-        ttk.Label(
-            dialog, 
-            text="请选择 FFmpeg 安装方式:", 
-            font=('Arial', 11, 'bold')
-        ).pack(pady=15)
-        
-        # 安装选项
-        options_frame = ttk.Frame(dialog)
-        options_frame.pack(fill=tk.X, padx=20, pady=10)
-        
-        # 选项1: 包管理器
-        package_manager, _ = FFmpegInstaller.get_install_command()
-        if package_manager:
-            ttk.Radiobutton(
-                options_frame,
-                text=f"使用 {package_manager} 自动安装 (推荐)",
-                variable=choice_var,
-                value='package'
-            ).pack(anchor=tk.W, pady=5)
-            
-            ttk.Label(
-                options_frame,
-                text="  • 需要管理员权限",
-                foreground='gray'
-            ).pack(anchor=tk.W)
-        
-        # 选项2: 静态编译版本
-        ttk.Radiobutton(
-            options_frame,
-            text="下载静态编译版本 (无需管理员权限)",
-            variable=choice_var,
-            value='static'
-        ).pack(anchor=tk.W, pady=5)
-        
-        ttk.Label(
-            options_frame,
-            text="  • 无需管理员权限",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-        ttk.Label(
-            options_frame,
-            text="  • 仅安装到程序目录",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-        
-        # 选项3: pip 安装
-        ttk.Radiobutton(
-            options_frame,
-            text="通过 pip 安装 imageio-ffmpeg (轻量级)",
-            variable=choice_var,
-            value='pip'
-        ).pack(anchor=tk.W, pady=5)
-        
-        ttk.Label(
-            options_frame,
-            text="  • 轻量级,仅包含基本功能",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-        ttk.Label(
-            options_frame,
-            text="  • 适合快速测试",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-        
-        # 选项4: 从项目内置安装包安装
-        ttk.Radiobutton(
-            options_frame,
-            text="从项目内置安装包安装 (推荐)",
-            variable=choice_var,
-            value='local'
-        ).pack(anchor=tk.W, pady=5)
-
-        ttk.Label(
-            options_frame,
-            text="  • 使用软件内置的 FFmpeg 安装包",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-        ttk.Label(
-            options_frame,
-            text="  • 无需下载,适合离线环境",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-
-        # 选项5: 手动安装
-        ttk.Radiobutton(
-            options_frame,
-            text="手动安装 (查看安装说明)",
-            variable=choice_var,
-            value='manual'
-        ).pack(anchor=tk.W, pady=5)
-
-        ttk.Label(
-            options_frame,
-            text="  • 显示详细的手动安装步骤",
-            foreground='gray'
-        ).pack(anchor=tk.W)
-        
-        # 按钮
-        button_frame = ttk.Frame(dialog)
-        button_frame.pack(pady=20)
-        
-        def on_ok():
-            # 获取用户选择
-            result['choice'] = choice_var.get()
-            dialog.destroy()
-        
-        def on_cancel():
-            result['choice'] = None
-            dialog.destroy()
-        
-        ttk.Button(button_frame, text="确定", command=on_ok, width=15).pack(side=tk.LEFT, padx=10)
-        ttk.Button(button_frame, text="取消", command=on_cancel, width=15).pack(side=tk.LEFT, padx=10)
-        
-        # 设置默认选择
-        if package_manager:
-            choice_var.set('package')
-        else:
-            choice_var.set('static')
-        
-        dialog.wait_window()
-        
-        return result['choice'], result['choice'] is not None
-    
-    @staticmethod
     def install_ffmpeg(parent=None) -> bool:
-        """仅使用离线安装包安装 FFmpeg/FFprobe"""
+        """仅使用项目内置静态安装包安装 FFmpeg/FFprobe。"""
         return FFmpegInstaller._install_from_local(parent)
-    
-    @staticmethod
-    def _install_via_package_manager(parent=None) -> bool:
-        """通过包管理器安装"""
-        package_manager, install_cmd = FFmpegInstaller.get_install_command()
-        
-        if not install_cmd:
-            messagebox.showerror("错误", "未检测到可用的包管理器")
-            return False
-        
-        # 询问是否自动安装
-        msg = (
-            f"将使用 {package_manager} 安装 FFmpeg。\n\n"
-            f"执行命令:\n{install_cmd}\n\n"
-            "注意: 可能需要输入管理员密码"
-        )
-        
-        if not messagebox.askyesno("安装 FFmpeg", msg):
-            return False
-        
-        # 执行安装
-        try:
-            # 创建进度窗口
-            progress_window = tk.Toplevel(parent)
-            progress_window.title("安装 FFmpeg")
-            progress_window.geometry("500x300")
-            progress_window.transient(parent)
-            progress_window.grab_set()
-            
-            ttk.Label(progress_window, text="正在安装 FFmpeg,请稍候...", font=('Arial', 10)).pack(pady=10)
-            
-            log_text = scrolledtext.ScrolledText(progress_window, height=15)
-            log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-            
-            close_btn = ttk.Button(progress_window, text="关闭", state='disabled', command=progress_window.destroy)
-            close_btn.pack(pady=10)
-            
-            # 执行安装命令
-            def run_install():
-                try:
-                    process = subprocess.Popen(
-                        install_cmd,
-                        shell=True,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True
-                    )
-                    
-                    for line in process.stdout:
-                        log_text.insert(tk.END, line)
-                        log_text.see(tk.END)
-                        log_text.update()
-                    
-                    process.wait()
-                    
-                    if process.returncode == 0:
-                        log_text.insert(tk.END, "\n\n✓ FFmpeg 安装成功!\n")
-                        progress_window.after(0, lambda: messagebox.showinfo("成功", "FFmpeg 安装成功!"))
-                        progress_window.after(0, lambda: close_btn.config(state='normal'))
-                    else:
-                        log_text.insert(tk.END, f"\n\n✗ 安装失败 (退出码: {process.returncode})\n")
-                        progress_window.after(0, lambda: messagebox.showerror("失败", "FFmpeg 安装失败,请尝试其他安装方式"))
-                        progress_window.after(0, lambda: close_btn.config(state='normal'))
-                
-                except Exception as e:
-                    log_text.insert(tk.END, f"\n\n✗ 安装出错: {e}\n")
-                    progress_window.after(0, lambda: messagebox.showerror("错误", f"安装出错: {e}"))
-                    progress_window.after(0, lambda: close_btn.config(state='normal'))
-            
-            # 启动安装线程
-            install_thread = threading.Thread(target=run_install, daemon=True)
-            install_thread.start()
-            
-            return True
-            
-        except Exception as e:
-            messagebox.showerror("错误", f"安装过程出错: {e}")
-            return False
-    
-    @staticmethod
-    def _install_static_version(parent=None) -> bool:
-        """安装静态编译版本"""
-        # 创建进度窗口
-        progress_window = tk.Toplevel(parent)
-        progress_window.title("安装 FFmpeg")
-        progress_window.geometry("500x300")
-        progress_window.transient(parent)
-        progress_window.grab_set()
-        
-        ttk.Label(progress_window, text="正在安装 FFmpeg...", font=('Arial', 10)).pack(pady=10)
-        
-        log_text = scrolledtext.ScrolledText(progress_window, height=15)
-        log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        close_btn = ttk.Button(progress_window, text="关闭", state='disabled', command=progress_window.destroy)
-        close_btn.pack(pady=10)
-        
-        result = {'success': False}
-        
-        def progress_callback(msg):
-            log_text.insert(tk.END, msg + "\n")
-            log_text.see(tk.END)
-            log_text.update()
-        
-        def run_install():
-            try:
-                success = FFmpegInstaller.install_static_ffmpeg(parent, progress_callback)
-                result['success'] = success
-                
-                if success:
-                    progress_window.after(0, lambda: messagebox.showinfo("成功", "FFmpeg 安装成功!\n安装位置: " + str(FFmpegInstaller.get_local_ffmpeg_dir())))
-                else:
-                    progress_window.after(0, lambda: messagebox.showerror("失败", "FFmpeg 安装失败,请检查网络连接或尝试其他安装方式"))
-                
-                progress_window.after(0, lambda: close_btn.config(state='normal'))
-                
-            except Exception as e:
-                progress_callback(f"✗ 安装失败: {e}")
-                progress_window.after(0, lambda: messagebox.showerror("错误", f"安装失败: {e}"))
-                progress_window.after(0, lambda: close_btn.config(state='normal'))
-        
-        # 启动安装线程
-        install_thread = threading.Thread(target=run_install, daemon=True)
-        install_thread.start()
-        
-        progress_window.wait_window()
-        
-        return result['success']
-    
-    @staticmethod
-    def _install_via_pip(parent=None) -> bool:
-        """通过 pip 安装"""
-        # 创建进度窗口
-        progress_window = tk.Toplevel(parent)
-        progress_window.title("安装 FFmpeg")
-        progress_window.geometry("500x300")
-        progress_window.transient(parent)
-        progress_window.grab_set()
-        
-        ttk.Label(progress_window, text="正在通过 pip 安装 FFmpeg...", font=('Arial', 10)).pack(pady=10)
-        
-        log_text = scrolledtext.ScrolledText(progress_window, height=15)
-        log_text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        close_btn = ttk.Button(progress_window, text="关闭", state='disabled', command=progress_window.destroy)
-        close_btn.pack(pady=10)
-        
-        result = {'success': False}
-        
-        def progress_callback(msg):
-            log_text.insert(tk.END, msg + "\n")
-            log_text.see(tk.END)
-            log_text.update()
-        
-        def run_install():
-            try:
-                success = FFmpegInstaller.install_via_pip(parent, progress_callback)
-                result['success'] = success
-                
-                if success:
-                    progress_window.after(0, lambda: messagebox.showinfo("成功", "FFmpeg 安装成功!"))
-                else:
-                    progress_window.after(0, lambda: messagebox.showerror("失败", "FFmpeg 安装失败"))
-                
-                progress_window.after(0, lambda: close_btn.config(state='normal'))
-                
-            except Exception as e:
-                progress_callback(f"✗ 安装失败: {e}")
-                progress_window.after(0, lambda: messagebox.showerror("错误", f"安装失败: {e}"))
-                progress_window.after(0, lambda: close_btn.config(state='normal'))
-
-        # 启动安装线程
-        install_thread = threading.Thread(target=run_install, daemon=True)
-        install_thread.start()
-
-        progress_window.wait_window()
-
-        return result['success']
 
     @staticmethod
     def _install_from_local(parent=None) -> bool:
@@ -1022,69 +357,12 @@ class FFmpegInstaller:
                 progress_callback(f"✗ 安装失败: {e}")
             return False
 
-    @staticmethod
-    def _show_manual_instructions(parent=None):
-        """显示手动安装说明"""
-        system = platform.system()
-        
-        if system == 'Darwin':
-            msg = (
-                "macOS 手动安装 FFmpeg:\n\n"
-                "方法1 - 使用 Homebrew (推荐):\n"
-                "1. 安装 Homebrew:\n"
-                "   /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"\n\n"
-                "2. 安装 FFmpeg:\n"
-                "   brew install ffmpeg\n\n"
-                "方法2 - 下载静态编译版本:\n"
-                "1. 访问: https://evermeet.cx/ffmpeg/\n"
-                "2. 下载 ffmpeg.7z\n"
-                "3. 解压并将 ffmpeg 放到 /usr/local/bin/\n\n"
-                "方法3 - 使用 MacPorts:\n"
-                "   sudo port install ffmpeg"
-            )
-        elif system == 'Linux':
-            msg = (
-                "Linux 手动安装 FFmpeg:\n\n"
-                "Ubuntu/Debian:\n"
-                "  sudo apt update\n"
-                "  sudo apt install ffmpeg\n\n"
-                "CentOS/RHEL:\n"
-                "  sudo yum install epel-release\n"
-                "  sudo yum install ffmpeg\n\n"
-                "Fedora:\n"
-                "  sudo dnf install ffmpeg\n\n"
-                "Arch Linux:\n"
-                "  sudo pacman -S ffmpeg\n\n"
-                "或下载静态编译版本:\n"
-                "https://johnvansickle.com/ffmpeg/"
-            )
-        else:
-            msg = (
-                "Windows 手动安装 FFmpeg:\n\n"
-                "方法1 - 使用 Winget:\n"
-                "  winget install ffmpeg\n\n"
-                "方法2 - 使用 Chocolatey:\n"
-                "  choco install ffmpeg\n\n"
-                "方法3 - 手动下载:\n"
-                "1. 访问: https://github.com/BtbN/FFmpeg-Builds/releases\n"
-                "2. 下载 ffmpeg-master-latest-win64-gpl.zip\n"
-                "3. 解压到任意目录 (如 C:\\ffmpeg)\n"
-                "4. 将 C:\\ffmpeg\\bin 添加到系统 PATH\n\n"
-                "添加到 PATH:\n"
-                "  右键「此电脑」→ 属性 → 高级系统设置\n"
-                "  → 环境变量 → 系统变量 → Path → 编辑\n"
-                "  → 新建 → 输入路径 → 确定"
-            )
-        
-        messagebox.showinfo("手动安装说明", msg)
-
-
 class MediaCheckerGUI:
     """媒体文件检测器 GUI"""
     
     def __init__(self, root):
         self.root = root
-        self.root.title("媒体素材检测工具 v1.3.0")
+        self.root.title(f"媒体素材检测工具 v{VERSION}")
         self.root.geometry("900x700")
         self.root.minsize(800, 600)
         
@@ -1182,7 +460,7 @@ class MediaCheckerGUI:
         else:
             msg = (
                 "✗ 离线 FFmpeg/FFprobe 未安装\n\n"
-                "请将安装包放到 mediascan/ffmpeg_packages 目录后，\n"
+                "请将内置静态安装包放到 mediascan/ffmpeg_packages 目录后，\n"
                 "点击「工具 -> 安装/更新 FFmpeg」执行离线安装。"
             )
             messagebox.showwarning("FFmpeg 状态", msg)
@@ -1263,7 +541,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """显示关于"""
         about_text = (
             "媒体素材检测工具\n\n"
-            "版本: 1.2.0\n\n"
+            f"版本: {VERSION}\n\n"
             "功能:\n"
             "• 手动模式: 文件夹扫描检测\n"
             "• 自动监控: 持续监控新文件\n"
@@ -1287,35 +565,23 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         
         # 2. 检查离线 FFmpeg/FFprobe 是否已安装
         if not FFmpegInstaller.check_ffmpeg():
-            # FFmpeg 未安装,询问是否安装
-            msg = (
-                "检测到离线 FFmpeg/FFprobe 未安装。\n\n"
-                "请将安装包放到 mediascan/ffmpeg_packages 目录。\n"
-                "是否立即安装?"
-            )
-            
-            if messagebox.askyesno("缺少依赖", msg):
-                success = FFmpegInstaller.install_ffmpeg(self.root)
-                
-                if success:
-                    # 安装后再次检查
-                    if FFmpegInstaller.check_ffmpeg():
-                        self.checker = MediaChecker(
-                            workers=4,
-                            use_gpu=False,
-                            scan_profile='fast',
-                            issue_abort_threshold=10
-                        )
-                        self._log("FFmpeg 安装成功")
-                    else:
-                        messagebox.showwarning("提示", "安装后请重启程序以使用 FFmpeg")
-                        self.start_button.config(state='disabled')
-                else:
-                    self.start_button.config(state='disabled')
+            self._log("检测到 FFmpeg/FFprobe 缺失，开始自动离线安装")
+            success = FFmpegInstaller.install_ffmpeg(self.root)
+            if success and FFmpegInstaller.check_ffmpeg():
+                self.checker = MediaChecker(
+                    workers=4,
+                    use_gpu=False,
+                    scan_profile='fast',
+                    issue_abort_threshold=10
+                )
+                self._log("FFmpeg/FFprobe 自动离线安装成功")
             else:
-                # 用户取消安装
                 self.start_button.config(state='disabled')
-                messagebox.showinfo("提示", "请先准备离线安装包后再安装\n\n菜单栏 -> 工具 -> 安装/更新 FFmpeg")
+                messagebox.showerror(
+                    "缺少依赖",
+                    "FFmpeg/FFprobe 自动离线安装失败。\n\n"
+                    "请确认 ffmpeg_packages 目录中包含可用的静态安装包。"
+                )
         else:
             # FFmpeg 已安装,正常初始化
             try:
