@@ -485,7 +485,7 @@ class MediaCheckerGUI:
                         scan_profile='fast',
                         issue_abort_threshold=10
                     )
-                    self.start_button.config(state='normal')
+                    self._set_manual_scan_button_state(scanning=False, enabled=True)
                 except Exception as e:
                     messagebox.showerror("错误", f"初始化失败: {e}")
     
@@ -580,7 +580,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 )
                 self._log("FFmpeg/FFprobe 自动离线安装成功")
             else:
-                self.start_button.config(state='disabled')
+                self._set_manual_scan_button_state(scanning=False, enabled=False)
                 self._log(
                     "FFmpeg/FFprobe 自动离线安装失败，请确认 ffmpeg_packages 目录中包含可用的静态安装包。",
                     "ERROR",
@@ -598,7 +598,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 self._log("FFmpeg 检测成功")
             except RuntimeError as e:
                 messagebox.showerror("错误", str(e))
-                self.start_button.config(state='disabled')
+                self._set_manual_scan_button_state(scanning=False, enabled=False)
     
     def _create_widgets(self):
         """创建界面组件"""
@@ -667,11 +667,8 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         control_frame = ttk.Frame(parent)
         control_frame.pack(fill=tk.X, pady=(0, 10))
         
-        self.start_button = ttk.Button(control_frame, text="开始扫描", command=self._start_scan, width=15)
-        self.start_button.pack(side=tk.LEFT, padx=(0, 10))
-        
-        self.stop_button = ttk.Button(control_frame, text="停止扫描", command=self._stop_scan, width=15, state='disabled')
-        self.stop_button.pack(side=tk.LEFT, padx=(0, 10))
+        self.scan_toggle_button = ttk.Button(control_frame, text="开始扫描", command=self._toggle_scan, width=15)
+        self.scan_toggle_button.pack(side=tk.LEFT, padx=(0, 10))
         
         self.export_button = ttk.Button(control_frame, text="导出报告", command=self._export_report, width=15, state='disabled')
         self.export_button.pack(side=tk.LEFT, padx=(0, 10))
@@ -867,6 +864,20 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         path = filedialog.askdirectory(title="选择扫描路径")
         if path:
             self.scan_path.set(path)
+
+    def _toggle_scan(self):
+        """切换手动模式下的扫描状态"""
+        if self.is_scanning:
+            self._stop_scan()
+        else:
+            self._start_scan()
+
+    def _set_manual_scan_button_state(self, scanning: bool, enabled: bool = True):
+        """统一维护手动模式扫描按钮的文本和可用状态"""
+        self.scan_toggle_button.config(
+            text="停止扫描" if scanning else "开始扫描",
+            state='normal' if enabled else 'disabled',
+        )
     
     def _log(self, message: str, level: str = "INFO"):
         """增强日志记录，包含内存信息"""
@@ -934,8 +945,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             self.result_tree.delete(item)
         
         # 更新按钮状态
-        self.start_button.config(state='disabled')
-        self.stop_button.config(state='normal')
+        self._set_manual_scan_button_state(scanning=True, enabled=True)
         self.export_button.config(state='disabled')
         self.export_log_button.config(state='disabled')
         self.browse_button.config(state='disabled')
@@ -1013,7 +1023,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             self._kill_all_ffmpeg()
             
             self.status_label.config(text="已停止")
-            self.stop_button.config(state='disabled')
+            self._set_manual_scan_button_state(scanning=False, enabled=False)
             self._log("用户请求停止扫描")
     
     def _kill_all_ffmpeg(self):
@@ -1277,8 +1287,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.progress_info_label.config(text="100%")
         
         # 更新按钮
-        self.start_button.config(state='normal')
-        self.stop_button.config(state='disabled')
+        self._set_manual_scan_button_state(scanning=False, enabled=True)
         self.export_button.config(state='normal')
         self.export_log_button.config(state='normal')
         self.browse_button.config(state='normal')
@@ -1313,8 +1322,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.current_file_start_time = 0.0
         self.progress_bar.stop()
         self.progress_bar.configure(mode='determinate')
-        self.start_button.config(state='normal')
-        self.stop_button.config(state='disabled')
+        self._set_manual_scan_button_state(scanning=False, enabled=True)
         self.export_button.config(state='normal' if self.results else 'disabled')
         self.export_log_button.config(state='normal' if self.runtime_logs else 'disabled')
         self.browse_button.config(state='normal')
