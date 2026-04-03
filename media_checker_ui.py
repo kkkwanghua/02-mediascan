@@ -377,6 +377,7 @@ class MediaCheckerGUI:
         self.checker = None
         self.scan_thread = None
         self.results = []
+        self._result_tree_items = {}
         self._results_lock = threading.Lock()  # 线程安全锁
         self._active_checkers = []  # 跟踪所有活跃的 checker 实例
         self._checkers_lock = threading.Lock()  # checker 列表的线程安全锁
@@ -402,6 +403,7 @@ class MediaCheckerGUI:
         self.scanned_files_meta = {}  # 已扫描文件元数据
         self.monitor_pending_files = {}  # 等待稳定的文件状态
         self.monitor_results = []  # 自动监控结果
+        self._monitor_result_tree_items = {}
         self.monitor_start_time = 0.0
         self.monitor_count = 0
         self.monitor_issue_count = 0
@@ -415,6 +417,7 @@ class MediaCheckerGUI:
         
         # 创建界面
         self._create_widgets()
+        self._init_result_tree_interactions()
         
         # 创建菜单栏
         self._create_menu()
@@ -715,28 +718,22 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.time_label = ttk.Label(detail_frame, text="")
         self.time_label.pack(side=tk.LEFT, padx=(20, 0))
         
-        # ========== 结果列表 ==========
-        result_frame = ttk.LabelFrame(parent, text="检测结果", padding="5")
+        # ========== 问题素材列表 ==========
+        result_frame = ttk.LabelFrame(parent, text="问题素材", padding="5")
         result_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
         
         # 创建 Treeview
-        columns = ('file', 'type', 'size', 'status', 'issues', 'timecodes')
+        columns = ('file', 'issues', 'timecodes')
         self.result_tree = ttk.Treeview(result_frame, columns=columns, show='headings', height=10)
         
         # 设置列
         self.result_tree.heading('file', text='文件名')
-        self.result_tree.heading('type', text='类型')
-        self.result_tree.heading('size', text='大小')
-        self.result_tree.heading('status', text='状态')
         self.result_tree.heading('issues', text='问题')
         self.result_tree.heading('timecodes', text='时间码')
         
-        self.result_tree.column('file', width=300, minwidth=200)
-        self.result_tree.column('type', width=60, minwidth=50)
-        self.result_tree.column('size', width=80, minwidth=60)
-        self.result_tree.column('status', width=60, minwidth=50)
-        self.result_tree.column('issues', width=240, minwidth=180)
-        self.result_tree.column('timecodes', width=220, minwidth=180)
+        self.result_tree.column('file', width=360, minwidth=220)
+        self.result_tree.column('issues', width=320, minwidth=220)
+        self.result_tree.column('timecodes', width=260, minwidth=180)
         
         # 滚动条
         scrollbar_y = ttk.Scrollbar(result_frame, orient=tk.VERTICAL, command=self.result_tree.yview)
@@ -747,9 +744,6 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.result_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
         
-        # 双击查看详情
-        self.result_tree.bind('<Double-1>', self._show_detail)
-    
     def _create_auto_mode_ui(self, parent):
         """创建自动监控模式 UI"""
         # ========== 监控路径选择 ==========
@@ -828,29 +822,23 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.monitor_log_text = scrolledtext.ScrolledText(monitor_log_frame, height=8, wrap=tk.WORD, state='disabled')
         self.monitor_log_text.pack(fill=tk.BOTH, expand=True)
         
-        # ========== 监控结果列表 ==========
-        monitor_result_frame = ttk.LabelFrame(parent, text="监控结果", padding="5")
+        # ========== 问题素材列表 ==========
+        monitor_result_frame = ttk.LabelFrame(parent, text="问题素材", padding="5")
         monitor_result_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
         
         # 创建 Treeview
-        columns = ('file', 'type', 'size', 'status', 'issues', 'timecodes', 'time')
+        columns = ('file', 'issues', 'timecodes', 'time')
         self.monitor_result_tree = ttk.Treeview(monitor_result_frame, columns=columns, show='headings', height=10)
         
         # 设置列
         self.monitor_result_tree.heading('file', text='文件名')
-        self.monitor_result_tree.heading('type', text='类型')
-        self.monitor_result_tree.heading('size', text='大小')
-        self.monitor_result_tree.heading('status', text='状态')
         self.monitor_result_tree.heading('issues', text='问题')
         self.monitor_result_tree.heading('timecodes', text='时间码')
         self.monitor_result_tree.heading('time', text='检测时间')
         
-        self.monitor_result_tree.column('file', width=250, minwidth=200)
-        self.monitor_result_tree.column('type', width=50, minwidth=40)
-        self.monitor_result_tree.column('size', width=70, minwidth=50)
-        self.monitor_result_tree.column('status', width=50, minwidth=40)
-        self.monitor_result_tree.column('issues', width=200, minwidth=150)
-        self.monitor_result_tree.column('timecodes', width=180, minwidth=120)
+        self.monitor_result_tree.column('file', width=320, minwidth=220)
+        self.monitor_result_tree.column('issues', width=280, minwidth=180)
+        self.monitor_result_tree.column('timecodes', width=220, minwidth=140)
         self.monitor_result_tree.column('time', width=100, minwidth=80)
         
         # 滚动条
@@ -862,14 +850,124 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.monitor_result_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
         
-        # 双击查看详情
-        self.monitor_result_tree.bind('<Double-1>', self._show_monitor_detail)
-    
     def _browse_path(self):
         """浏览选择路径"""
         path = filedialog.askdirectory(title="选择扫描路径")
         if path:
             self.scan_path.set(path)
+
+    def _init_result_tree_interactions(self):
+        """初始化结果列表交互"""
+        self.manual_result_menu = tk.Menu(self.root, tearoff=0)
+        self.manual_result_menu.add_command(label="查看素材问题详情", command=self._show_detail)
+        self.manual_result_menu.add_command(label="在文件夹中显示", command=self._reveal_selected_manual_result)
+
+        self.monitor_result_menu = tk.Menu(self.root, tearoff=0)
+        self.monitor_result_menu.add_command(label="查看素材问题详情", command=self._show_monitor_detail)
+        self.monitor_result_menu.add_command(label="在文件夹中显示", command=self._reveal_selected_monitor_result)
+
+        self.result_tree.bind('<Double-1>', self._play_selected_manual_result)
+        self.monitor_result_tree.bind('<Double-1>', self._play_selected_monitor_result)
+
+        for sequence in ('<Button-2>', '<Button-3>', '<Control-Button-1>'):
+            self.result_tree.bind(
+                sequence,
+                lambda event, tree=self.result_tree, result_items=self._result_tree_items, menu=self.manual_result_menu:
+                    self._show_result_context_menu(event, tree, result_items, menu)
+            )
+            self.monitor_result_tree.bind(
+                sequence,
+                lambda event, tree=self.monitor_result_tree, result_items=self._monitor_result_tree_items, menu=self.monitor_result_menu:
+                    self._show_result_context_menu(event, tree, result_items, menu)
+            )
+
+    def _get_tree_result(self, tree: ttk.Treeview, result_items: Dict[str, Dict[str, Any]], item_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        if not item_id:
+            selection = tree.selection()
+            if not selection:
+                return None
+            item_id = selection[0]
+        return result_items.get(item_id)
+
+    def _select_tree_item_from_event(self, event, tree: ttk.Treeview) -> Optional[str]:
+        item_id = tree.identify_row(event.y)
+        if not item_id:
+            return None
+        tree.focus(item_id)
+        tree.selection_set(item_id)
+        tree.see(item_id)
+        return item_id
+
+    def _play_result_media(self, result: Dict[str, Any]):
+        file_path = result.get('file')
+        if not file_path:
+            messagebox.showerror("错误", "无法获取素材文件路径")
+            return
+        if not Path(file_path).exists():
+            messagebox.showerror("错误", f"素材文件不存在:\n{file_path}")
+            return
+        try:
+            subprocess.run(['open', file_path], check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            error_message = (e.stderr or e.stdout or str(e)).strip()
+            messagebox.showerror("错误", f"打开素材失败:\n{error_message}")
+        except Exception as e:
+            messagebox.showerror("错误", f"打开素材失败:\n{e}")
+
+    def _reveal_result_media(self, result: Dict[str, Any]):
+        file_path = result.get('file')
+        if not file_path:
+            messagebox.showerror("错误", "无法获取素材文件路径")
+            return
+        if not Path(file_path).exists():
+            messagebox.showerror("错误", f"素材文件不存在:\n{file_path}")
+            return
+        try:
+            subprocess.run(['open', '-R', file_path], check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            error_message = (e.stderr or e.stdout or str(e)).strip()
+            messagebox.showerror("错误", f"在文件夹中显示失败:\n{error_message}")
+        except Exception as e:
+            messagebox.showerror("错误", f"在文件夹中显示失败:\n{e}")
+
+    def _show_result_context_menu(self, event, tree: ttk.Treeview, result_items: Dict[str, Dict[str, Any]], menu: tk.Menu):
+        item_id = self._select_tree_item_from_event(event, tree)
+        if not item_id:
+            return
+        if not self._get_tree_result(tree, result_items, item_id):
+            return
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _play_selected_manual_result(self, event):
+        item_id = self._select_tree_item_from_event(event, self.result_tree)
+        if not item_id:
+            return 'break'
+        result = self._get_tree_result(self.result_tree, self._result_tree_items, item_id)
+        if result:
+            self._play_result_media(result)
+        return 'break'
+
+    def _play_selected_monitor_result(self, event):
+        item_id = self._select_tree_item_from_event(event, self.monitor_result_tree)
+        if not item_id:
+            return 'break'
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items, item_id)
+        if result:
+            self._play_result_media(result)
+        return 'break'
+
+    def _reveal_selected_manual_result(self):
+        result = self._get_tree_result(self.result_tree, self._result_tree_items)
+        if result:
+            self._reveal_result_media(result)
+
+    def _reveal_selected_monitor_result(self):
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
+        if result:
+            self._reveal_result_media(result)
 
     def _toggle_scan(self):
         """切换手动模式下的扫描状态"""
@@ -1186,6 +1284,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 清空结果列表
         for item in self.result_tree.get_children():
             self.result_tree.delete(item)
+        self._result_tree_items.clear()
         
         # 更新按钮状态
         self._set_manual_scan_button_state(scanning=True, enabled=True)
@@ -1466,28 +1565,18 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """更新单个文件结果"""
         file_path = result['file']
         file_name = Path(file_path).name
-        file_type = result.get('type', 'unknown')
-        file_size = self.file_sizes.get(file_path, 0)
-        
-        status = "✓ 通过" if result['passed'] else "✗ 问题"
         issues = "; ".join(result.get('issues', []))
         tc = result.get('details', {}).get('timecodes_summary', {})
         timecodes = " | ".join(filter(None, [tc.get('bad_frames', ''), tc.get('glitch_frames', ''), tc.get('tearing_frames', '')]))
-        
-        # 添加到列表
-        item_id = self.result_tree.insert('', tk.END, values=(
-            file_name,
-            file_type.upper(),
-            self._format_size(file_size),
-            status,
-            issues[:100] + "..." if len(issues) > 100 else issues,
-            timecodes[:120] + "..." if len(timecodes) > 120 else timecodes
-        ))
-        
-        # 设置颜色
+
         if not result['passed']:
-            self.result_tree.item(item_id, tags=('failed',))
-            self.result_tree.tag_configure('failed', foreground='red')
+            # 仅展示有问题的素材
+            item_id = self.result_tree.insert('', tk.END, values=(
+                file_name,
+                issues[:100] + "..." if len(issues) > 100 else issues,
+                timecodes[:120] + "..." if len(timecodes) > 120 else timecodes
+            ))
+            self._result_tree_items[item_id] = result
         
         # 更新进度条
         progress_percent = (self.scanned_size / self.total_size * 100) if self.total_size > 0 else 0
@@ -1575,21 +1664,11 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             self.time_label.config(text=f"总用时: {time_str}")
             self._log(f"用户中断扫描，已处理 {len(self.results)} 个文件，总用时: {time_str}")
     
-    def _show_detail(self, event):
+    def _show_detail(self, event=None):
         """显示文件详情"""
-        selection = self.result_tree.selection()
-        if not selection:
-            return
-        
-        item = selection[0]
-        values = self.result_tree.item(item, 'values')
-        file_name = values[0]
-        
-        # 查找完整结果
-        for result in self.results:
-            if Path(result['file']).name == file_name:
-                self._show_detail_dialog(result)
-                break
+        result = self._get_tree_result(self.result_tree, self._result_tree_items)
+        if result:
+            self._show_detail_dialog(result)
     
     def _show_detail_dialog(self, result: Dict[str, Any]):
         """显示详情对话框"""
@@ -1837,6 +1916,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.monitor_results = []
         self.monitor_runtime_logs = []
         self.monitor_pending_files = {}
+        self._monitor_result_tree_items.clear()
         self.monitor_count = 0
         self.monitor_issue_count = 0
         
@@ -1853,6 +1933,8 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.monitor_log_text.config(state='normal')
         self.monitor_log_text.delete(1.0, tk.END)
         self.monitor_log_text.config(state='disabled')
+        for item in self.monitor_result_tree.get_children():
+            self.monitor_result_tree.delete(item)
         
         self._log_monitor(f"启动监控: {path}")
         self._log_monitor(f"监控间隔: {self.monitor_interval_var.get()} 秒")
@@ -2074,34 +2156,20 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """更新监控结果"""
         file_path = result['file']
         file_name = Path(file_path).name
-        file_type = result.get('type', 'unknown')
-        
-        try:
-            file_size = os.path.getsize(file_path)
-        except Exception:
-            file_size = 0
-        
-        status = "✓ 通过" if result['passed'] else "✗ 问题"
         issues = "; ".join(result.get('issues', []))
         tc = result.get('details', {}).get('timecodes_summary', {})
         timecodes = " | ".join(filter(None, [tc.get('bad_frames', ''), tc.get('glitch_frames', ''), tc.get('tearing_frames', '')]))
         check_time = datetime.now().strftime('%H:%M:%S')
-        
-        # 添加到列表
-        item_id = self.monitor_result_tree.insert('', 0, values=(  # 插入到顶部
-            file_name,
-            file_type.upper(),
-            self._format_size(file_size),
-            status,
-            issues[:80] + "..." if len(issues) > 80 else issues,
-            timecodes[:100] + "..." if len(timecodes) > 100 else timecodes,
-            check_time
-        ))
-        
-        # 设置颜色
+
         if not result['passed']:
-            self.monitor_result_tree.item(item_id, tags=('failed',))
-            self.monitor_result_tree.tag_configure('failed', foreground='red')
+            # 仅展示有问题的素材
+            item_id = self.monitor_result_tree.insert('', 0, values=(  # 插入到顶部
+                file_name,
+                issues[:80] + "..." if len(issues) > 80 else issues,
+                timecodes[:100] + "..." if len(timecodes) > 100 else timecodes,
+                check_time
+            ))
+            self._monitor_result_tree_items[item_id] = result
         
         # 更新统计
         self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件")
@@ -2123,6 +2191,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             # 清空列表
             for item in self.monitor_result_tree.get_children():
                 self.monitor_result_tree.delete(item)
+            self._monitor_result_tree_items.clear()
             
             # 更新统计
             self.monitor_scanned_label.config(text="已扫描: 0 个文件")
@@ -2206,21 +2275,11 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         except Exception as e:
             messagebox.showerror("错误", f"导出失败: {e}")
     
-    def _show_monitor_detail(self, event):
+    def _show_monitor_detail(self, event=None):
         """显示监控结果详情"""
-        selection = self.monitor_result_tree.selection()
-        if not selection:
-            return
-        
-        item = selection[0]
-        values = self.monitor_result_tree.item(item, 'values')
-        file_name = values[0]
-        
-        # 查找完整结果
-        for result in self.monitor_results:
-            if Path(result['file']).name == file_name:
-                self._show_detail_dialog(result)
-                break
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
+        if result:
+            self._show_detail_dialog(result)
 
 
 def main():

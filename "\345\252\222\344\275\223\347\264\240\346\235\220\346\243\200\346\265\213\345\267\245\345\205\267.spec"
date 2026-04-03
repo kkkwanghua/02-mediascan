@@ -52,6 +52,6 @@ app = BUNDLE(
     coll,
     name=f'媒体素材检测工具_v{version}.app',
     icon='icon_v1.1.icns',
-    bundle_identifier='com.mediascan.v1.3.4',
+    bundle_identifier='com.mediascan.v1.3.5',
     version=version_short,
 )
