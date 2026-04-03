@@ -391,6 +391,7 @@ class MediaCheckerGUI:
         self.current_file_size = 0
         self.current_file_start_time = 0.0
         self.runtime_logs = []
+        self.monitor_runtime_logs = []
         
         # 自动监控模式状态变量
         self.monitor_path = tk.StringVar()
@@ -398,6 +399,8 @@ class MediaCheckerGUI:
         self.monitor_thread = None
         self.monitor_stop_event = threading.Event()
         self.scanned_files_set = set()  # 已扫描文件集合
+        self.scanned_files_meta = {}  # 已扫描文件元数据
+        self.monitor_pending_files = {}  # 等待稳定的文件状态
         self.monitor_results = []  # 自动监控结果
         self.monitor_start_time = 0.0
         self.monitor_count = 0
@@ -480,7 +483,7 @@ class MediaCheckerGUI:
             if not self.checker:
                 try:
                     self.checker = MediaChecker(
-                        workers=4,
+                        workers=1,
                         use_gpu=False,
                         scan_profile='fast',
                         issue_abort_threshold=10
@@ -573,7 +576,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             success = FFmpegInstaller.install_ffmpeg(self.root, silent=True)
             if success and FFmpegInstaller.check_ffmpeg():
                 self.checker = MediaChecker(
-                    workers=4,
+                    workers=1,
                     use_gpu=False,
                     scan_profile='fast',
                     issue_abort_threshold=10
@@ -590,7 +593,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             # FFmpeg 已安装,正常初始化
             try:
                 self.checker = MediaChecker(
-                    workers=4,
+                    workers=1,
                     use_gpu=False,
                     scan_profile='fast',
                     issue_abort_threshold=10
@@ -672,7 +675,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         
         self.export_button = ttk.Button(control_frame, text="导出报告", command=self._export_report, width=15, state='disabled')
         self.export_button.pack(side=tk.LEFT, padx=(0, 10))
-        self.export_log_button = ttk.Button(control_frame, text="下载运行日志", command=self._export_runtime_log, width=15, state='disabled')
+        self.export_log_button = ttk.Button(control_frame, text="导出诊断", command=self._export_manual_diagnostics, width=15, state='disabled')
         self.export_log_button.pack(side=tk.LEFT, padx=(0, 10))
         
         # ========== 进度显示 ==========
@@ -791,6 +794,9 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         
         self.export_monitor_button = ttk.Button(monitor_control_frame, text="导出报告", command=self._export_monitor_report, width=15, state='disabled')
         self.export_monitor_button.pack(side=tk.LEFT, padx=(0, 10))
+
+        self.export_monitor_log_button = ttk.Button(monitor_control_frame, text="导出诊断", command=self._export_monitor_diagnostics, width=15, state='disabled')
+        self.export_monitor_log_button.pack(side=tk.LEFT, padx=(0, 10))
         
         # ========== 监控状态 ==========
         monitor_status_frame = ttk.LabelFrame(parent, text="监控状态", padding="5")
@@ -902,6 +908,243 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 return f"{size_bytes:.1f} {unit}"
             size_bytes /= 1024.0
         return f"{size_bytes:.1f} PB"
+
+    def _sync_scanned_file_index(self):
+        self.scanned_files_set = set(self.scanned_files_meta.keys())
+
+    def _collect_file_state(self, file_path: str) -> Optional[Dict[str, Any]]:
+        try:
+            stat = Path(file_path).stat()
+            return {
+                'path': file_path,
+                'size_bytes': int(stat.st_size),
+                'modified_ns': int(getattr(stat, 'st_mtime_ns', int(stat.st_mtime * 1_000_000_000))),
+                'modified_at': datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            }
+        except Exception:
+            return None
+
+    def _matches_scanned_record(self, file_path: str, file_state: Dict[str, Any]) -> bool:
+        record = self.scanned_files_meta.get(file_path)
+        if not record:
+            return False
+        return (
+            int(record.get('size_bytes', -1)) == int(file_state.get('size_bytes', -2)) and
+            int(record.get('modified_ns', -1)) == int(file_state.get('modified_ns', -2))
+        )
+
+    def _remember_scanned_file(self, file_path: str, file_state: Dict[str, Any], result: Optional[Dict[str, Any]] = None):
+        record = {
+            'path': file_path,
+            'size_bytes': int(file_state.get('size_bytes', 0)),
+            'modified_ns': int(file_state.get('modified_ns', 0)),
+            'modified_at': file_state.get('modified_at'),
+            'scanned_at': datetime.now().isoformat(),
+        }
+        if result is not None:
+            details = result.get('details', {})
+            diagnostics = details.get('diagnostics', {})
+            record.update({
+                'passed': bool(result.get('passed')),
+                'issue_count': int(details.get('issue_count', 0)),
+                'failure_stage': diagnostics.get('failure_stage'),
+            })
+        self.scanned_files_meta[file_path] = record
+        self._sync_scanned_file_index()
+
+    def _recommend_worker_count_from_sizes(self, size_values: List[int]) -> int:
+        max_size = max(size_values) if size_values else 0
+        gb = max_size / (1024 ** 3) if max_size else 0.0
+        if gb >= 300:
+            return 1
+        if gb >= 100:
+            return 2
+        if gb >= 40:
+            return 3
+        return 4
+
+    def _recommend_worker_count_for_files(self, file_paths: List[str], size_lookup: Optional[Dict[str, int]] = None) -> int:
+        size_values = []
+        for file_path in file_paths:
+            if size_lookup and file_path in size_lookup:
+                size_values.append(int(size_lookup.get(file_path, 0)))
+            else:
+                file_state = self._collect_file_state(file_path)
+                size_values.append(int(file_state.get('size_bytes', 0)) if file_state else 0)
+        return self._recommend_worker_count_from_sizes(size_values)
+
+    def _monitor_stability_window_seconds(self) -> int:
+        return max(20, int(self.monitor_interval_var.get()) * 2)
+
+    def _get_monitor_ready_files(self, current_files: List[str]) -> List[Tuple[str, Dict[str, Any]]]:
+        now = time.time()
+        stability_window = self._monitor_stability_window_seconds()
+        ready_files = []
+        current_set = set(current_files)
+
+        for missing_path in list(self.monitor_pending_files.keys()):
+            if missing_path not in current_set:
+                self.monitor_pending_files.pop(missing_path, None)
+
+        for file_path in current_files:
+            file_state = self._collect_file_state(file_path)
+            if not file_state:
+                continue
+
+            if self._matches_scanned_record(file_path, file_state):
+                self.monitor_pending_files.pop(file_path, None)
+                continue
+
+            pending = self.monitor_pending_files.get(file_path)
+            is_rescan = file_path in self.scanned_files_meta
+
+            if not pending:
+                self.monitor_pending_files[file_path] = {
+                    **file_state,
+                    'first_seen_ts': now,
+                    'last_change_ts': now,
+                    'unchanged_polls': 0,
+                }
+                state_label = "文件变化，等待稳定后重扫" if is_rescan else "发现新文件，等待稳定"
+                self._log_monitor(f"{state_label}: {Path(file_path).name} ({self._format_size(file_state['size_bytes'])})")
+                continue
+
+            if (
+                int(pending.get('size_bytes', -1)) != int(file_state.get('size_bytes', -2)) or
+                int(pending.get('modified_ns', -1)) != int(file_state.get('modified_ns', -2))
+            ):
+                pending.update(file_state)
+                pending['last_change_ts'] = now
+                pending['unchanged_polls'] = 0
+                continue
+
+            pending['unchanged_polls'] = int(pending.get('unchanged_polls', 0)) + 1
+            idle_seconds = now - float(pending.get('last_change_ts', now))
+            if pending['unchanged_polls'] >= 2 and idle_seconds >= stability_window:
+                ready_files.append((file_path, dict(file_state)))
+                self.monitor_pending_files.pop(file_path, None)
+                action = "重新进入扫描队列" if is_rescan else "文件已稳定，进入扫描队列"
+                self._log_monitor(f"{action}: {Path(file_path).name} ({self._format_size(file_state['size_bytes'])}, 静置 {int(idle_seconds)}s)")
+
+        return ready_files
+
+    def _get_checker_paths(self) -> Dict[str, Any]:
+        info = {
+            'bundled_ffmpeg_dir': str(FFmpegInstaller.get_local_ffmpeg_dir()),
+            'bundled_ffmpeg_present': FFmpegInstaller.check_local_ffmpeg(),
+        }
+        if self.checker:
+            info['checker_ffmpeg_path'] = self.checker.ffmpeg_path
+            info['checker_ffprobe_path'] = self.checker.ffprobe_path
+        return info
+
+    def _result_summary(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        details = result.get('details', {})
+        return {
+            'file': result.get('file'),
+            'type': result.get('type'),
+            'timestamp': result.get('timestamp'),
+            'passed': result.get('passed'),
+            'issues': result.get('issues', []),
+            'issue_count': details.get('issue_count', 0),
+            'auto_abort': details.get('auto_abort', False),
+            'scan_seconds': details.get('scan_seconds', 0),
+            'timecodes_summary': details.get('timecodes_summary', {}),
+        }
+
+    def _build_diagnostic_payload(self, mode: str) -> Dict[str, Any]:
+        if mode == 'monitor':
+            results = list(self.monitor_results)
+            logs = list(self.monitor_runtime_logs)
+            session = {
+                'mode': 'monitor',
+                'path': self.monitor_path.get(),
+                'recursive': self.monitor_recursive_var.get(),
+                'interval_seconds': self.monitor_interval_var.get(),
+                'stability_window_seconds': self._monitor_stability_window_seconds(),
+                'is_monitoring': self.is_monitoring,
+                'monitor_count': self.monitor_count,
+                'monitor_issue_count': self.monitor_issue_count,
+                'scanned_files_count': len(self.scanned_files_set),
+                'pending_files_count': len(self.monitor_pending_files),
+                'started_at': datetime.fromtimestamp(self.monitor_start_time).isoformat() if self.monitor_start_time > 0 else None,
+            }
+        else:
+            results = list(self.results)
+            logs = list(self.runtime_logs)
+            session = {
+                'mode': 'manual',
+                'path': self.scan_path.get(),
+                'recursive': self.recursive_var.get(),
+                'is_scanning': self.is_scanning,
+                'total_files': self.total_files,
+                'scanned_files': self.scanned_files,
+                'total_size_bytes': self.total_size,
+                'scanned_size_bytes': self.scanned_size,
+                'started_at': datetime.fromtimestamp(self.scan_start_time).isoformat() if self.scan_start_time > 0 else None,
+            }
+
+        failed_results = [result for result in results if not result.get('passed')]
+        passed_count = sum(1 for result in results if result.get('passed'))
+
+        return {
+            'exported_at': datetime.now().isoformat(),
+            'app': {
+                'name': 'MediaChecker',
+                'version': VERSION,
+                'cwd': os.getcwd(),
+                'frozen': bool(getattr(sys, 'frozen', False)),
+                'python_version': sys.version,
+                'platform': {
+                    'system': platform.system(),
+                    'release': platform.release(),
+                    'version': platform.version(),
+                    'machine': platform.machine(),
+                },
+                'memory_mb': round(get_memory_usage_mb(), 2),
+                'ffmpeg': self._get_checker_paths(),
+            },
+            'session': session,
+            'summary': {
+                'total_results': len(results),
+                'passed_results': passed_count,
+                'failed_results': len(failed_results),
+            },
+            'logs': logs,
+            'results_summary': [self._result_summary(result) for result in results],
+            'failed_results': failed_results,
+        }
+
+    def _export_diagnostics(self, mode: str):
+        payload = self._build_diagnostic_payload(mode)
+        if not payload['logs'] and not payload['results_summary']:
+            messagebox.showwarning("警告", "没有可导出的诊断信息")
+            return
+
+        file_path = filedialog.asksaveasfilename(
+            title="保存诊断信息",
+            defaultextension=".json",
+            filetypes=[("JSON 文件", "*.json"), ("文本文件", "*.txt"), ("所有文件", "*.*")],
+        )
+        if not file_path:
+            return
+
+        try:
+            with open(file_path, 'w', encoding='utf-8') as f:
+                json.dump(payload, f, ensure_ascii=False, indent=2)
+            if mode == 'monitor':
+                self._log_monitor(f"诊断信息已导出: {file_path}")
+            else:
+                self._log(f"诊断信息已导出: {file_path}")
+            messagebox.showinfo("成功", f"诊断信息已保存至:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("错误", f"导出诊断信息失败: {e}")
+
+    def _export_manual_diagnostics(self):
+        self._export_diagnostics('manual')
+
+    def _export_monitor_diagnostics(self):
+        self._export_diagnostics('monitor')
     
     def _format_duration(self, seconds: float) -> str:
         """格式化时长"""
@@ -953,7 +1196,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 更新检测器参数
         try:
             self.checker = MediaChecker(
-                workers=4,
+                workers=1,
                 use_gpu=False,
                 scan_profile='fast',
                 issue_abort_threshold=10
@@ -969,7 +1212,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self._schedule_progress_tick()
         
         self._log(f"开始扫描: {path}")
-        self._log(f"参数: workers=4, recursive={self.recursive_var.get()}, scan_profile=fast, issue_abort_threshold=10, gpu=off")
+        self._log(f"参数: workers=auto, recursive={self.recursive_var.get()}, scan_profile=fast, issue_abort_threshold=10, gpu=off")
         
         # 启动扫描线程
         self.scan_thread = threading.Thread(target=self._scan_worker, args=(path,), daemon=True)
@@ -1037,7 +1280,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         except Exception as e:
             self._log(f"终止 ffmpeg 进程时出错: {e}", "WARN")
     
-    def _check_single_file(self, file_path: str) -> Optional[Dict[str, Any]]:
+    def _check_single_manual_file(self, file_path: str) -> Optional[Dict[str, Any]]:
         """检查单个文件（供线程池调用）- 每个线程使用独立的 MediaChecker 实例"""
         # 第一次检查：快速返回
         if self.stop_event.is_set():
@@ -1153,7 +1396,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             self.root.after(0, self._update_progress_init)
             
             # ============ 并发处理部分 ============
-            workers_count = 4
+            workers_count = self._recommend_worker_count_for_files(files, self.file_sizes)
             self._log(f"使用 {workers_count} 个并发线程处理文件")
             
             completed_count = 0
@@ -1164,7 +1407,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 for file_path in files:
                     if self.stop_event.is_set():
                         break
-                    future = executor.submit(self._check_single_file, file_path)
+                    future = executor.submit(self._check_single_manual_file, file_path)
                     future_to_file[future] = file_path
                 
                 # 处理完成的任务
@@ -1488,38 +1731,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             messagebox.showerror("错误", f"导出失败: {e}")
 
     def _export_runtime_log(self):
-        if not self.runtime_logs:
-            messagebox.showwarning("警告", "没有可导出的运行日志")
-            return
-        file_path = filedialog.asksaveasfilename(
-            title="保存运行日志",
-            defaultextension=".log",
-            filetypes=[("日志文件", "*.log"), ("文本文件", "*.txt"), ("所有文件", "*.*")]
-        )
-        if not file_path:
-            return
-        try:
-            with open(file_path, 'w', encoding='utf-8') as f:
-                f.write("MediaChecker Runtime Log\n")
-                f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
-                f.write(f"Files: {len(self.results)}\n")
-                f.write("=" * 80 + "\n")
-                for line in self.runtime_logs:
-                    f.write(line + "\n")
-                if self.results:
-                    f.write("\n" + "=" * 80 + "\n")
-                    f.write("Result Summary\n")
-                    for result in self.results:
-                        details = result.get('details', {})
-                        f.write(
-                            f"{result.get('file')} | passed={result.get('passed')} | "
-                            f"issue_count={details.get('issue_count', 0)} | "
-                            f"auto_abort={details.get('auto_abort', False)} | "
-                            f"scan_seconds={details.get('scan_seconds', 0)}\n"
-                        )
-            messagebox.showinfo("成功", f"运行日志已保存至:\n{file_path}")
-        except Exception as e:
-            messagebox.showerror("错误", f"导出运行日志失败: {e}")
+        self._export_manual_diagnostics()
     
     # ==================== 自动监控模式相关方法 ====================
     
@@ -1529,11 +1741,28 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             if self.scanned_files_db.exists():
                 with open(self.scanned_files_db, 'r', encoding='utf-8') as f:
                     data = json.load(f)
-                    self.scanned_files_set = set(data.get('scanned_files', []))
+                    loaded_meta = {}
+                    if isinstance(data.get('scanned_files_meta'), dict):
+                        loaded_meta = {
+                            str(path): meta
+                            for path, meta in data.get('scanned_files_meta', {}).items()
+                            if isinstance(meta, dict)
+                        }
+                    else:
+                        legacy_files = data.get('scanned_files', [])
+                        if isinstance(legacy_files, list):
+                            loaded_meta = {
+                                str(path): {'path': str(path), 'legacy': True}
+                                for path in legacy_files
+                                if isinstance(path, str)
+                            }
+                    self.scanned_files_meta = loaded_meta
+                    self._sync_scanned_file_index()
                     self._log(f"已加载 {len(self.scanned_files_set)} 个已扫描文件记录")
         except Exception as e:
             self._log(f"加载扫描记录失败: {e}", "WARN")
-            self.scanned_files_set = set()
+            self.scanned_files_meta = {}
+            self._sync_scanned_file_index()
     
     def _save_scanned_files(self):
         """保存已扫描文件记录"""
@@ -1541,6 +1770,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             with self._monitor_lock:
                 data = {
                     'scanned_files': list(self.scanned_files_set),
+                    'scanned_files_meta': self.scanned_files_meta,
                     'last_update': datetime.now().isoformat(),
                     'total_count': len(self.scanned_files_set)
                 }
@@ -1554,7 +1784,9 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """重置已扫描文件记录"""
         if messagebox.askyesno("确认", "确定要清空所有已扫描文件记录吗？\n\n这将导致所有文件都会被重新检测。"):
             with self._monitor_lock:
-                self.scanned_files_set = set()
+                self.scanned_files_meta = {}
+                self.monitor_pending_files = {}
+                self._sync_scanned_file_index()
             self._save_scanned_files()
             self._log_monitor("已清空扫描记录")
             messagebox.showinfo("成功", "扫描记录已清空")
@@ -1569,6 +1801,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """记录监控日志"""
         timestamp = datetime.now().strftime('%H:%M:%S')
         log_entry = f"[{timestamp}] [{level}] {message}"
+        self.monitor_runtime_logs.append(log_entry)
         
         # 更新日志文本框
         self.monitor_log_text.config(state='normal')
@@ -1602,6 +1835,8 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 注意：不清空已扫描文件集合，保留持久化记录
         # 只清空当前会话的结果
         self.monitor_results = []
+        self.monitor_runtime_logs = []
+        self.monitor_pending_files = {}
         self.monitor_count = 0
         self.monitor_issue_count = 0
         
@@ -1609,6 +1844,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         self.toggle_monitor_button.config(text="停止监控")
         self.monitor_browse_button.config(state='disabled')
         self.export_monitor_button.config(state='disabled')
+        self.export_monitor_log_button.config(state='disabled')
         
         # 更新状态标签
         self.monitor_status_label.config(text="状态: 监控中...", foreground='green')
@@ -1654,20 +1890,21 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             self.toggle_monitor_button.config(text="启动监控")
             self.monitor_browse_button.config(state='normal')
             self.export_monitor_button.config(state='normal' if self.monitor_results else 'disabled')
+            self.export_monitor_log_button.config(state='normal' if self.monitor_runtime_logs or self.monitor_results else 'disabled')
             
             # 更新状态标签
             self.monitor_status_label.config(text="状态: 已停止", foreground='orange')
             
             self._log_monitor("监控已停止")
     
-    def _check_single_file(self, file_path: str) -> Optional[Dict[str, Any]]:
+    def _check_single_monitor_file(self, file_path: str, file_state: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """检测单个文件（用于多线程）"""
         # 第一次检查：快速返回
         if self.monitor_stop_event.is_set():
             return None
         
         file_name = Path(file_path).name
-        self._log_monitor(f"检测文件: {file_name}")
+        self._log_monitor(f"检测文件: {file_name} ({self._format_size(file_state.get('size_bytes', 0))})")
         
         # 创建独立的检测器实例
         local_checker = MediaChecker(
@@ -1694,7 +1931,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             if result:
                 # 线程安全地记录已扫描
                 with self._monitor_lock:
-                    self.scanned_files_set.add(file_path)
+                    self._remember_scanned_file(file_path, file_state, result)
                     self.monitor_results.append(result)
                     self.monitor_count += 1
                     
@@ -1714,7 +1951,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         except Exception as e:
             self._log_monitor(f"检测失败: {file_name} - {e}", "ERROR")
             with self._monitor_lock:
-                self.scanned_files_set.add(file_path)
+                self._remember_scanned_file(file_path, file_state)
             self._save_scanned_files()
         finally:
             # 从活跃列表中移除
@@ -1733,7 +1970,6 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             scan_path = Path(path)
             recursive = self.monitor_recursive_var.get()
             interval = self.monitor_interval_var.get()
-            max_workers = 4  # 默认4个并行线程
             
             # 过滤函数：排除 macOS 资源派生文件（._开头）和其他隐藏文件
             def is_valid_video(f):
@@ -1749,46 +1985,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                     return False
                 return True
             
-            # 初始扫描：检测所有现有文件（排除已检测过的）
-            self._log_monitor("初始扫描现有文件...")
-            if recursive:
-                initial_files = [str(f) for f in scan_path.rglob('*') if is_valid_video(f)]
-            else:
-                initial_files = [str(f) for f in scan_path.glob('*') if is_valid_video(f)]
-            
-            # 过滤已检测文件
-            new_initial_files = [f for f in initial_files if f not in self.scanned_files_set]
-            
-            if new_initial_files:
-                self._log_monitor(f"发现 {len(new_initial_files)} 个未检测文件，使用 {max_workers} 个线程并行检测...")
-                
-                # 使用线程池并行检测
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    # 提交所有任务
-                    future_to_file = {
-                        executor.submit(self._check_single_file, file_path): file_path 
-                        for file_path in new_initial_files
-                    }
-                    
-                    # 等待任务完成或被中断
-                    for future in as_completed(future_to_file):
-                        if self.monitor_stop_event.is_set():
-                            executor.shutdown(wait=False, cancel_futures=True)
-                            break
-                        
-                        try:
-                            future.result()  # 获取结果，触发异常（如果有）
-                        except Exception as e:
-                            file_path = future_to_file[future]
-                            self._log_monitor(f"任务异常: {Path(file_path).name} - {e}", "ERROR")
-                
-                self._log_monitor(f"初始扫描完成")
-            else:
-                self._log_monitor(f"所有 {len(initial_files)} 个文件已检测过，跳过")
-            
-            self.root.after(0, lambda: self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件"))
-            
-            # 开始监控循环
+            self._log_monitor("开始轮询文件变化，新增或变化的文件会在稳定后自动扫描")
             check_count = 0
             while not self.monitor_stop_event.is_set():
                 check_count += 1
@@ -1800,17 +1997,18 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 else:
                     current_files = [str(f) for f in scan_path.glob('*') if is_valid_video(f)]
                 
-                # 找出新文件
-                new_files = [f for f in current_files if f not in self.scanned_files_set]
+                ready_files = self._get_monitor_ready_files(current_files)
                 
-                if new_files:
-                    self._log_monitor(f"发现 {len(new_files)} 个新文件，并行检测中...")
+                if ready_files:
+                    workers_count = self._recommend_worker_count_from_sizes(
+                        [int(file_state.get('size_bytes', 0)) for _, file_state in ready_files]
+                    )
+                    self._log_monitor(f"本轮有 {len(ready_files)} 个稳定文件待扫描，使用 {workers_count} 个线程")
                     
-                    # 使用线程池并行检测新文件
-                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                    with ThreadPoolExecutor(max_workers=workers_count) as executor:
                         future_to_file = {
-                            executor.submit(self._check_single_file, file_path): file_path 
-                            for file_path in new_files
+                            executor.submit(self._check_single_monitor_file, file_path, file_state): (file_path, file_state)
+                            for file_path, file_state in ready_files
                         }
                         
                         for future in as_completed(future_to_file):
@@ -1821,10 +2019,14 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                             try:
                                 future.result()
                             except Exception as e:
-                                file_path = future_to_file[future]
+                                file_path, _file_state = future_to_file[future]
                                 self._log_monitor(f"任务异常: {Path(file_path).name} - {e}", "ERROR")
                 else:
-                    self._log_monitor("未发现新文件")
+                    pending_count = len(self.monitor_pending_files)
+                    if pending_count > 0:
+                        self._log_monitor(f"未发现可扫描的新文件，仍有 {pending_count} 个文件等待稳定")
+                    else:
+                        self._log_monitor("未发现新文件")
                 
                 # 更新上次检查时间和扫描计数
                 last_check_time = datetime.now().strftime('%H:%M:%S')
@@ -1904,13 +2106,17 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 更新统计
         self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件")
         self.monitor_issue_label.config(text=f"发现问题: {self.monitor_issue_count} 个")
+        self.export_monitor_button.config(state='normal' if self.monitor_results else 'disabled')
+        self.export_monitor_log_button.config(state='normal')
     
     def _clear_monitor_results(self):
         """清空监控结果"""
         if messagebox.askyesno("确认", "确定要清空所有监控结果吗？"):
             with self._monitor_lock:
                 self.monitor_results = []
-                self.scanned_files_set = set()
+                self.scanned_files_meta = {}
+                self.monitor_pending_files = {}
+                self._sync_scanned_file_index()
                 self.monitor_count = 0
                 self.monitor_issue_count = 0
             
@@ -1921,6 +2127,8 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             # 更新统计
             self.monitor_scanned_label.config(text="已扫描: 0 个文件")
             self.monitor_issue_label.config(text="发现问题: 0 个")
+            self.export_monitor_button.config(state='disabled')
+            self.export_monitor_log_button.config(state='normal' if self.monitor_runtime_logs else 'disabled')
             
             self._log_monitor("已清空监控结果")
     

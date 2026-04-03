@@ -24,6 +24,7 @@ import platform
 import selectors
 import traceback
 import gc
+import shlex
 
 # 崩溃日志文件路径
 CRASH_LOG_FILE = Path(__file__).parent / "crash_log.txt"
@@ -234,13 +235,41 @@ class MediaChecker:
             return 'fps=5,scale=1280:-2:flags=fast_bilinear,blackdetect=d=0.08:pix_th=0.10,signalstats=stat=tout+vrep+brng,idet,metadata=print:file=-'
         return 'fps=3,scale=960:-2:flags=fast_bilinear,blackdetect=d=0.10:pix_th=0.10,idet,metadata=print:file=-'
 
-    def _get_scan_timeout(self, duration: float) -> int:
+    def _get_file_size_gb(self, file_size_bytes: int) -> float:
+        if not file_size_bytes or file_size_bytes <= 0:
+            return 0.0
+        return float(file_size_bytes) / (1024 ** 3)
+
+    def _get_probe_timeout(self, file_size_bytes: int = 0) -> int:
+        size_gb = self._get_file_size_gb(file_size_bytes)
+        if size_gb >= 400:
+            return 900
+        if size_gb >= 250:
+            return 600
+        if size_gb >= 100:
+            return 300
+        if size_gb >= 40:
+            return 180
+        return 120
+
+    def _get_scan_timeout(self, duration: float, file_size_bytes: int = 0) -> int:
+        size_gb = self._get_file_size_gb(file_size_bytes)
+        size_bonus = 0
+        if size_gb >= 400:
+            size_bonus = 2400
+        elif size_gb >= 250:
+            size_bonus = 1200
+        elif size_gb >= 100:
+            size_bonus = 600
+        elif size_gb >= 40:
+            size_bonus = 180
+
         if self.scan_profile == 'full':
-            return min(3600, max(1200, int(duration * 1.2) + 60))
+            return min(7200, max(1200, int(duration * 1.2) + 60) + size_bonus)
         if self.scan_profile == 'balanced':
-            return min(1800, max(300, int(duration * 0.5) + 30))
+            return min(5400, max(300, int(duration * 0.5) + 30) + size_bonus)
         # fast 模式：最小300秒，给并发处理更多时间
-        return min(1200, max(300, int(duration * 0.25) + 60))
+        return min(3600, max(300, int(duration * 0.25) + 60) + size_bonus)
 
     def _format_timecode(self, seconds: float) -> str:
         seconds = max(0.0, float(seconds))
@@ -255,6 +284,34 @@ class MediaChecker:
         if len(timecodes) <= limit:
             return ", ".join(timecodes)
         return ", ".join(timecodes[:limit]) + f" ... 共{len(timecodes)}处"
+
+    def _truncate_text(self, text: Optional[str], limit: int = 4000) -> str:
+        if not text:
+            return ""
+        text = str(text)
+        if len(text) <= limit:
+            return text
+        keep = max(0, limit - 64)
+        return text[:keep] + f"\n... [truncated {len(text) - keep} chars] ..."
+
+    def _command_display(self, cmd: List[str]) -> str:
+        return " ".join(shlex.quote(str(part)) for part in cmd)
+
+    def _get_file_snapshot(self, media_path: str) -> Dict[str, Any]:
+        path = Path(media_path)
+        snapshot = {
+            'path': str(path),
+            'exists': path.exists(),
+        }
+        try:
+            stat = path.stat()
+            snapshot.update({
+                'size_bytes': stat.st_size,
+                'modified_at': datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            })
+        except Exception as e:
+            snapshot['stat_error'] = str(e)
+        return snapshot
     
     def stop(self):
         """停止当前检测"""
@@ -461,6 +518,12 @@ class MediaChecker:
                 'error': str or None
             }
         """
+        try:
+            file_size_bytes = Path(media_path).stat().st_size
+        except Exception:
+            file_size_bytes = 0
+        probe_timeout = self._get_probe_timeout(file_size_bytes)
+
         cmd = [
             self.ffprobe_path,
             '-v', 'error',
@@ -471,7 +534,7 @@ class MediaChecker:
         
         try:
             evt = stop_event if stop_event else self._stop_event
-            success, stdout, stderr, _ = self._run_ffmpeg_interruptible(cmd, evt, timeout=120)
+            success, stdout, stderr, _ = self._run_ffmpeg_interruptible(cmd, evt, timeout=probe_timeout)
             if not success:
                 return {
                     'duration': None,
@@ -481,7 +544,13 @@ class MediaChecker:
                     'height': None,
                     'fps': None,
                     'bit_rate': None,
-                    'error': stderr
+                    'error': stderr,
+                    'probe_success': False,
+                    'probe_timeout_seconds': probe_timeout,
+                    'probe_command': cmd,
+                    'probe_command_display': self._command_display(cmd),
+                    'probe_stdout_excerpt': self._truncate_text(stdout),
+                    'probe_stderr_excerpt': self._truncate_text(stderr),
                 }
             
             data = json.loads(stdout)
@@ -493,7 +562,11 @@ class MediaChecker:
                 'width': None,
                 'height': None,
                 'fps': None,
-                'error': None
+                'error': None,
+                'probe_success': True,
+                'probe_timeout_seconds': probe_timeout,
+                'probe_command': cmd,
+                'probe_command_display': self._command_display(cmd),
             }
             
             for stream in data.get('streams', []):
@@ -520,7 +593,11 @@ class MediaChecker:
                 'height': None,
                 'fps': None,
                 'bit_rate': None,
-                'error': str(e)
+                'error': str(e),
+                'probe_success': False,
+                'probe_timeout_seconds': probe_timeout,
+                'probe_command': cmd,
+                'probe_command_display': self._command_display(cmd),
             }
     
     def check_video(self, video_path: str, stop_event=None) -> Dict[str, Any]:
@@ -536,6 +613,17 @@ class MediaChecker:
         
         try:  # 添加顶层异常捕获
             evt = stop_event if stop_event else self._stop_event
+            result['details']['diagnostics'] = {
+                'file_snapshot': self._get_file_snapshot(video_path),
+                'checker': {
+                    'ffmpeg_path': self.ffmpeg_path,
+                    'ffprobe_path': self.ffprobe_path,
+                    'use_gpu': self.use_gpu,
+                    'scan_profile': self.scan_profile,
+                    'issue_abort_threshold': self.issue_abort_threshold,
+                    'workers': self.workers,
+                }
+            }
             
             # 检查是否被中断
             if evt.is_set():
@@ -546,10 +634,23 @@ class MediaChecker:
             # 获取文件信息
             info = self.get_media_info(video_path, evt)
             result['details']['media_info'] = info
+            file_snapshot = result['details']['diagnostics']['file_snapshot']
+            file_size_bytes = int(file_snapshot.get('size_bytes') or 0)
+            result['details']['diagnostics']['probe'] = {
+                'success': info.get('probe_success'),
+                'timeout_seconds': info.get('probe_timeout_seconds'),
+                'command': info.get('probe_command'),
+                'command_display': info.get('probe_command_display'),
+                'stdout_excerpt': info.get('probe_stdout_excerpt', ''),
+                'stderr_excerpt': info.get('probe_stderr_excerpt', ''),
+                'error': info.get('error'),
+            }
             
             if info['error']:
+                result['details']['diagnostics']['failure_stage'] = 'probe'
                 result['issues'].append(f"无法读取文件信息: {info['error']}")
                 result['passed'] = False
+                result['details']['scan_seconds'] = round(time.time() - file_start_ts, 3)
                 return result
             
             hwdecode_args = self._get_hwdecode_args(info)
@@ -557,7 +658,7 @@ class MediaChecker:
             duration = float(info.get('duration') or 0)
             max_scan_seconds = 300.0
             analysis_duration = min(duration, max_scan_seconds) if duration > 0 else max_scan_seconds
-            scan_timeout = self._get_scan_timeout(analysis_duration)
+            scan_timeout = self._get_scan_timeout(analysis_duration, file_size_bytes)
             result['details']['scan_window_seconds'] = int(max_scan_seconds)
             result['details']['analysis_duration_seconds'] = round(analysis_duration, 3)
             result['details']['truncated_to_scan_window'] = duration > max_scan_seconds
@@ -573,6 +674,17 @@ class MediaChecker:
                 '-f', 'null',
                 '-'
             ]
+            scan_diagnostics = {
+                'command': cmd,
+                'command_display': self._command_display(cmd),
+                'timeout_seconds': scan_timeout,
+                'scan_window_seconds': int(max_scan_seconds),
+                'analysis_duration_seconds': round(analysis_duration, 3),
+                'filter_chain': filter_chain,
+                'hwdecode_args': hwdecode_args,
+                'truncated_to_scan_window': duration > max_scan_seconds,
+            }
+            result['details']['diagnostics']['scan'] = scan_diagnostics
             
             issue_stop_patterns = [
                 re.compile(r'error decoding|Invalid data|corrupt|missing frame|concealing errors|frame corrupt', re.IGNORECASE),
@@ -586,6 +698,12 @@ class MediaChecker:
                 issue_stop_patterns=issue_stop_patterns,
                 issue_stop_threshold=self.issue_abort_threshold
             )
+            scan_diagnostics['primary_run'] = {
+                'success': success,
+                'threshold_reached': threshold_reached,
+                'stdout_excerpt': self._truncate_text(stdout),
+                'stderr_excerpt': self._truncate_text(stderr),
+            }
             output = stdout + stderr
             hw_failed = bool(re.search(r'failed setup for format|hwaccel.*(error|fail)|videotoolbox.*(error|fail)', output, re.IGNORECASE))
             used_gpu = bool(hwdecode_args) and success and not hw_failed
@@ -609,7 +727,24 @@ class MediaChecker:
                     issue_stop_patterns=issue_stop_patterns,
                     issue_stop_threshold=self.issue_abort_threshold
                 )
+                scan_diagnostics['cpu_fallback_run'] = {
+                    'command': cpu_cmd,
+                    'command_display': self._command_display(cpu_cmd),
+                    'success': success,
+                    'threshold_reached': threshold_reached,
+                    'stdout_excerpt': self._truncate_text(stdout),
+                    'stderr_excerpt': self._truncate_text(stderr),
+                }
                 output = stdout + stderr
+            scan_diagnostics['final_status'] = {
+                'success': success,
+                'threshold_reached': threshold_reached,
+                'hw_failed': hw_failed,
+                'used_gpu': used_gpu,
+                'fallback_to_cpu': fallback_to_cpu,
+                'stderr_excerpt': self._truncate_text(stderr),
+                'output_excerpt': self._truncate_text(output),
+            }
             
             error_types = set()
             corrupted_timecodes = []
@@ -808,6 +943,7 @@ class MediaChecker:
                     result['issues'].append(f"问题数量达到 {total_issue_count} 处，已触发阈值中断(阈值={self.issue_abort_threshold})")
                 
             if not success and not evt.is_set() and not auto_abort:
+                result['details']['diagnostics']['failure_stage'] = 'scan'
                 result['issues'].append(f"检测过程出现错误: {stderr[:200]}")
                 result['passed'] = False
                 
@@ -818,6 +954,9 @@ class MediaChecker:
             result['passed'] = False
             result['issues'].append(f"检测过程发生异常: {str(e)[:200]}")
             result['details']['exception'] = str(e)
+            diagnostics = result['details'].setdefault('diagnostics', {})
+            diagnostics['failure_stage'] = 'exception'
+            diagnostics['exception'] = str(e)
             result['details']['scan_seconds'] = round(time.time() - file_start_ts, 3)
             return result
     
@@ -848,6 +987,16 @@ class MediaChecker:
         video_exts = {'.mp4', '.mov', '.avi', '.mkv', '.mxf', '.wmv', '.flv', '.webm', '.m4v'}
         
         ext = path.suffix.lower()
+
+        if path.name.startswith('.'):
+            return {
+                'file': file_path,
+                'type': 'unknown',
+                'timestamp': datetime.now().isoformat(),
+                'issues': [f'已忽略隐藏文件: {path.name}'],
+                'details': {},
+                'passed': True
+            }
         
         if ext in video_exts:
             return self.check_video(file_path, stop_event)
@@ -887,10 +1036,19 @@ class MediaChecker:
         # 查找所有视频文件
         video_exts = {'.mp4', '.mov', '.avi', '.mkv', '.mxf', '.wmv', '.flv', '.webm', '.m4v'}
         
+        def is_valid_video(f: Path) -> bool:
+            if not f.is_file():
+                return False
+            if f.suffix.lower() not in video_exts:
+                return False
+            if f.name.startswith('.'):
+                return False
+            return True
+
         if recursive:
-            files = [str(f) for f in path.rglob('*') if f.suffix.lower() in video_exts]
+            files = [str(f) for f in path.rglob('*') if is_valid_video(f)]
         else:
-            files = [str(f) for f in path.glob('*') if f.suffix.lower() in video_exts]
+            files = [str(f) for f in path.glob('*') if is_valid_video(f)]
         
         if not files:
             print(f"未找到视频文件: {directory}")
