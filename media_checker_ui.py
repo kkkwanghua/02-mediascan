@@ -25,7 +25,7 @@ from typing import List, Dict, Any, Tuple, Optional
 from datetime import datetime
 import re
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, scrolledtext
+from tkinter import ttk, filedialog, messagebox, scrolledtext, simpledialog
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from version import VERSION
@@ -367,8 +367,8 @@ class MediaCheckerGUI:
     def __init__(self, root):
         self.root = root
         self.root.title(f"媒体素材检测工具 v{VERSION}")
-        self.root.geometry("900x700")
-        self.root.minsize(800, 600)
+        self.root.geometry("1200x760")
+        self.root.minsize(900, 600)
         
         # 手动模式状态变量
         self.scan_path = tk.StringVar()
@@ -381,6 +381,7 @@ class MediaCheckerGUI:
         self._results_lock = threading.Lock()  # 线程安全锁
         self._active_checkers = []  # 跟踪所有活跃的 checker 实例
         self._checkers_lock = threading.Lock()  # checker 列表的线程安全锁
+        self.manual_review_filter_var = tk.StringVar(value='未审核')
         
         # 进度统计
         self.total_files = 0
@@ -404,6 +405,7 @@ class MediaCheckerGUI:
         self.monitor_pending_files = {}  # 等待稳定的文件状态
         self.monitor_results = []  # 自动监控结果
         self._monitor_result_tree_items = {}
+        self.monitor_review_filter_var = tk.StringVar(value='未审核')
         self.monitor_start_time = 0.0
         self.monitor_count = 0
         self.monitor_issue_count = 0
@@ -413,7 +415,10 @@ class MediaCheckerGUI:
         
         # 持久化存储路径
         self.scanned_files_db = Path(__file__).parent / '.scanned_files.json'
+        self.review_status_db = Path(__file__).parent / '.review_status.json'
+        self.review_records = {}
         self._load_scanned_files()  # 加载已扫描文件记录
+        self._load_review_records()
         
         # 创建界面
         self._create_widgets()
@@ -721,19 +726,34 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # ========== 问题素材列表 ==========
         result_frame = ttk.LabelFrame(parent, text="问题素材", padding="5")
         result_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        result_toolbar = ttk.Frame(result_frame)
+        result_toolbar.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(result_toolbar, text="审核筛选:").pack(side=tk.LEFT, padx=(0, 5))
+        manual_filter = ttk.Combobox(
+            result_toolbar,
+            textvariable=self.manual_review_filter_var,
+            values=('全部', '未审核', '已判通过', '已判问题'),
+            state='readonly',
+            width=10,
+        )
+        manual_filter.pack(side=tk.LEFT)
+        manual_filter.bind('<<ComboboxSelected>>', lambda _event: self._refresh_manual_result_tree())
         
         # 创建 Treeview
-        columns = ('file', 'issues', 'timecodes')
+        columns = ('file', 'issues', 'timecodes', 'review')
         self.result_tree = ttk.Treeview(result_frame, columns=columns, show='headings', height=10)
         
         # 设置列
         self.result_tree.heading('file', text='文件名')
         self.result_tree.heading('issues', text='问题')
         self.result_tree.heading('timecodes', text='时间码')
+        self.result_tree.heading('review', text='审核状态')
         
-        self.result_tree.column('file', width=360, minwidth=220)
-        self.result_tree.column('issues', width=320, minwidth=220)
-        self.result_tree.column('timecodes', width=260, minwidth=180)
+        self.result_tree.column('file', width=460, minwidth=220, stretch=False)
+        self.result_tree.column('issues', width=340, minwidth=200, stretch=False)
+        self.result_tree.column('timecodes', width=320, minwidth=180, stretch=False)
+        self.result_tree.column('review', width=120, minwidth=90, anchor=tk.CENTER, stretch=False)
         
         # 滚动条
         scrollbar_y = ttk.Scrollbar(result_frame, orient=tk.VERTICAL, command=self.result_tree.yview)
@@ -743,6 +763,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 布局
         self.result_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar_x.pack(side=tk.BOTTOM, fill=tk.X)
         
     def _create_auto_mode_ui(self, parent):
         """创建自动监控模式 UI"""
@@ -825,21 +846,36 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # ========== 问题素材列表 ==========
         monitor_result_frame = ttk.LabelFrame(parent, text="问题素材", padding="5")
         monitor_result_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        monitor_result_toolbar = ttk.Frame(monitor_result_frame)
+        monitor_result_toolbar.pack(fill=tk.X, pady=(0, 5))
+        ttk.Label(monitor_result_toolbar, text="审核筛选:").pack(side=tk.LEFT, padx=(0, 5))
+        monitor_filter = ttk.Combobox(
+            monitor_result_toolbar,
+            textvariable=self.monitor_review_filter_var,
+            values=('全部', '未审核', '已判通过', '已判问题'),
+            state='readonly',
+            width=10,
+        )
+        monitor_filter.pack(side=tk.LEFT)
+        monitor_filter.bind('<<ComboboxSelected>>', lambda _event: self._refresh_monitor_result_tree())
         
         # 创建 Treeview
-        columns = ('file', 'issues', 'timecodes', 'time')
+        columns = ('file', 'issues', 'timecodes', 'review', 'time')
         self.monitor_result_tree = ttk.Treeview(monitor_result_frame, columns=columns, show='headings', height=10)
         
         # 设置列
         self.monitor_result_tree.heading('file', text='文件名')
         self.monitor_result_tree.heading('issues', text='问题')
         self.monitor_result_tree.heading('timecodes', text='时间码')
+        self.monitor_result_tree.heading('review', text='审核状态')
         self.monitor_result_tree.heading('time', text='检测时间')
         
-        self.monitor_result_tree.column('file', width=320, minwidth=220)
-        self.monitor_result_tree.column('issues', width=280, minwidth=180)
-        self.monitor_result_tree.column('timecodes', width=220, minwidth=140)
-        self.monitor_result_tree.column('time', width=100, minwidth=80)
+        self.monitor_result_tree.column('file', width=420, minwidth=220, stretch=False)
+        self.monitor_result_tree.column('issues', width=300, minwidth=180, stretch=False)
+        self.monitor_result_tree.column('timecodes', width=280, minwidth=140, stretch=False)
+        self.monitor_result_tree.column('review', width=120, minwidth=90, anchor=tk.CENTER, stretch=False)
+        self.monitor_result_tree.column('time', width=160, minwidth=80, stretch=False)
         
         # 滚动条
         scrollbar_y = ttk.Scrollbar(monitor_result_frame, orient=tk.VERTICAL, command=self.monitor_result_tree.yview)
@@ -849,6 +885,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         # 布局
         self.monitor_result_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar_y.pack(side=tk.RIGHT, fill=tk.Y)
+        scrollbar_x.pack(side=tk.BOTTOM, fill=tk.X)
         
     def _browse_path(self):
         """浏览选择路径"""
@@ -860,10 +897,20 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """初始化结果列表交互"""
         self.manual_result_menu = tk.Menu(self.root, tearoff=0)
         self.manual_result_menu.add_command(label="查看素材问题详情", command=self._show_detail)
+        self.manual_result_menu.add_separator()
+        self.manual_result_menu.add_command(label="标记为通过", command=self._mark_selected_manual_passed)
+        self.manual_result_menu.add_command(label="标记为问题", command=self._mark_selected_manual_problem)
+        self.manual_result_menu.add_command(label="编辑审核备注", command=self._edit_selected_manual_review_note)
+        self.manual_result_menu.add_separator()
         self.manual_result_menu.add_command(label="在文件夹中显示", command=self._reveal_selected_manual_result)
 
         self.monitor_result_menu = tk.Menu(self.root, tearoff=0)
         self.monitor_result_menu.add_command(label="查看素材问题详情", command=self._show_monitor_detail)
+        self.monitor_result_menu.add_separator()
+        self.monitor_result_menu.add_command(label="标记为通过", command=self._mark_selected_monitor_passed)
+        self.monitor_result_menu.add_command(label="标记为问题", command=self._mark_selected_monitor_problem)
+        self.monitor_result_menu.add_command(label="编辑审核备注", command=self._edit_selected_monitor_review_note)
+        self.monitor_result_menu.add_separator()
         self.monitor_result_menu.add_command(label="在文件夹中显示", command=self._reveal_selected_monitor_result)
 
         self.result_tree.bind('<Double-1>', self._play_selected_manual_result)
@@ -968,6 +1015,225 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
         if result:
             self._reveal_result_media(result)
+
+    def _extract_result_file_snapshot(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        diagnostics = result.get('details', {}).get('diagnostics', {})
+        file_snapshot = diagnostics.get('file_snapshot')
+        if isinstance(file_snapshot, dict):
+            return file_snapshot
+        return self._build_file_state(result.get('file', ''))
+
+    def _review_record_matches_result(self, record: Dict[str, Any], result: Dict[str, Any]) -> bool:
+        snapshot = self._extract_result_file_snapshot(result)
+        if not snapshot:
+            return False
+        return (
+            int(record.get('size_bytes', -1)) == int(snapshot.get('size_bytes', -2)) and
+            str(record.get('modified_at') or '') == str(snapshot.get('modified_at') or '')
+        )
+
+    def _ensure_result_review_fields(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        result.setdefault('review_status', '')
+        result.setdefault('review_timestamp', '')
+        result.setdefault('review_note', '')
+        result.setdefault('review_mode', '')
+        record = self.review_records.get(str(result.get('file')))
+        if record and self._review_record_matches_result(record, result):
+            result['review_status'] = record.get('review_status', '') or ''
+            result['review_timestamp'] = record.get('review_timestamp', '') or ''
+            result['review_note'] = record.get('review_note', '') or ''
+            result['review_mode'] = record.get('review_mode', '') or ''
+        return result
+
+    def _get_review_display(self, result: Dict[str, Any]) -> str:
+        status = result.get('review_status') or ''
+        if status == '通过':
+            mode = result.get('review_mode') or 'manual'
+            return '人工通过' if mode == 'manual' else f'{mode}通过'
+        if status == '问题':
+            mode = result.get('review_mode') or 'manual'
+            return '人工问题' if mode == 'manual' else f'{mode}问题'
+        return '未审核'
+
+    def _matches_review_filter(self, result: Dict[str, Any], filter_value: str) -> bool:
+        status = result.get('review_status') or ''
+        if filter_value == '全部':
+            return True
+        if filter_value == '未审核':
+            return not status
+        if filter_value == '已判通过':
+            return status == '通过'
+        if filter_value == '已判问题':
+            return status == '问题'
+        return True
+
+    def _get_review_summary_counts(self, results: List[Dict[str, Any]]) -> Dict[str, int]:
+        summary = {'unreviewed': 0, 'passed': 0, 'problem': 0}
+        for result in results:
+            self._ensure_result_review_fields(result)
+            status = result.get('review_status') or ''
+            if status == '通过':
+                summary['passed'] += 1
+            elif status == '问题':
+                summary['problem'] += 1
+            else:
+                summary['unreviewed'] += 1
+        return summary
+
+    def _result_row_values(self, result: Dict[str, Any], include_time: bool = False) -> Tuple[str, ...]:
+        file_name = Path(result['file']).name
+        issues = "; ".join(result.get('issues', []))
+        tc = result.get('details', {}).get('timecodes_summary', {})
+        timecodes = " | ".join(filter(None, [tc.get('bad_frames', ''), tc.get('glitch_frames', ''), tc.get('tearing_frames', '')]))
+        values = [
+            file_name,
+            issues[:100] + "..." if len(issues) > 100 else issues,
+            timecodes[:120] + "..." if len(timecodes) > 120 else timecodes,
+            self._get_review_display(result),
+        ]
+        if include_time:
+            values.append(result.get('detected_at', ''))
+        return tuple(values)
+
+    def _refresh_manual_result_tree(self):
+        for item in self.result_tree.get_children():
+            self.result_tree.delete(item)
+        self._result_tree_items.clear()
+        current_filter = self.manual_review_filter_var.get()
+        for result in self.results:
+            self._ensure_result_review_fields(result)
+            if result.get('passed'):
+                continue
+            if not self._matches_review_filter(result, current_filter):
+                continue
+            item_id = self.result_tree.insert('', tk.END, values=self._result_row_values(result))
+            self._result_tree_items[item_id] = result
+
+    def _refresh_monitor_result_tree(self):
+        for item in self.monitor_result_tree.get_children():
+            self.monitor_result_tree.delete(item)
+        self._monitor_result_tree_items.clear()
+        current_filter = self.monitor_review_filter_var.get()
+        for result in reversed(self.monitor_results):
+            self._ensure_result_review_fields(result)
+            if result.get('passed'):
+                continue
+            if not self._matches_review_filter(result, current_filter):
+                continue
+            item_id = self.monitor_result_tree.insert('', tk.END, values=self._result_row_values(result, include_time=True))
+            self._monitor_result_tree_items[item_id] = result
+
+    def _load_review_records(self):
+        try:
+            if not self.review_status_db.exists():
+                return
+            with open(self.review_status_db, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            records = data.get('records', {})
+            if isinstance(records, dict):
+                self.review_records = {
+                    str(path): record for path, record in records.items()
+                    if isinstance(record, dict)
+                }
+            self._log(f"已加载 {len(self.review_records)} 条人工审核记录")
+        except Exception as e:
+            self.review_records = {}
+            self._log(f"加载人工审核记录失败: {e}", "WARN")
+
+    def _save_review_records(self):
+        try:
+            data = {
+                'records': self.review_records,
+                'last_update': datetime.now().isoformat(),
+                'total_count': len(self.review_records),
+            }
+            with open(self.review_status_db, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+        except Exception as e:
+            self._log(f"保存人工审核记录失败: {e}", "ERROR")
+
+    def _set_result_review_status(self, result: Dict[str, Any], status: str, note: Optional[str] = None):
+        self._ensure_result_review_fields(result)
+        result['review_status'] = status
+        result['review_timestamp'] = datetime.now().isoformat()
+        result['review_mode'] = 'manual'
+        if note is not None:
+            result['review_note'] = note.strip()
+        snapshot = self._extract_result_file_snapshot(result)
+        self.review_records[str(result.get('file'))] = {
+            'review_status': result.get('review_status', ''),
+            'review_timestamp': result.get('review_timestamp', ''),
+            'review_note': result.get('review_note', ''),
+            'review_mode': result.get('review_mode', 'manual'),
+            'size_bytes': int(snapshot.get('size_bytes', 0) or 0),
+            'modified_at': snapshot.get('modified_at', ''),
+        }
+        self._save_review_records()
+        file_name = Path(result.get('file', '')).name
+        note_suffix = f" | 备注: {result.get('review_note', '')}" if result.get('review_note') else ""
+        self._log(f"人工审核: {file_name} -> {status}{note_suffix}")
+        self._refresh_manual_result_tree()
+        self._refresh_monitor_result_tree()
+
+    def _edit_result_review_note(self, result: Dict[str, Any]):
+        self._ensure_result_review_fields(result)
+        note = simpledialog.askstring(
+            "审核备注",
+            f"为 {Path(result.get('file', '')).name} 输入审核备注:",
+            initialvalue=result.get('review_note', ''),
+            parent=self.root,
+        )
+        if note is None:
+            return
+        current_status = result.get('review_status') or ''
+        if current_status:
+            self._set_result_review_status(result, current_status, note=note)
+        else:
+            result['review_note'] = note.strip()
+            result['review_timestamp'] = result.get('review_timestamp', '')
+            snapshot = self._extract_result_file_snapshot(result)
+            self.review_records[str(result.get('file'))] = {
+                'review_status': '',
+                'review_timestamp': result.get('review_timestamp', ''),
+                'review_note': result.get('review_note', ''),
+                'review_mode': result.get('review_mode', 'manual'),
+                'size_bytes': int(snapshot.get('size_bytes', 0) or 0),
+                'modified_at': snapshot.get('modified_at', ''),
+            }
+            self._save_review_records()
+            self._log(f"更新审核备注: {Path(result.get('file', '')).name}")
+            self._refresh_manual_result_tree()
+            self._refresh_monitor_result_tree()
+
+    def _mark_selected_manual_passed(self):
+        result = self._get_tree_result(self.result_tree, self._result_tree_items)
+        if result:
+            self._set_result_review_status(result, '通过')
+
+    def _mark_selected_manual_problem(self):
+        result = self._get_tree_result(self.result_tree, self._result_tree_items)
+        if result:
+            self._set_result_review_status(result, '问题')
+
+    def _edit_selected_manual_review_note(self):
+        result = self._get_tree_result(self.result_tree, self._result_tree_items)
+        if result:
+            self._edit_result_review_note(result)
+
+    def _mark_selected_monitor_passed(self):
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
+        if result:
+            self._set_result_review_status(result, '通过')
+
+    def _mark_selected_monitor_problem(self):
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
+        if result:
+            self._set_result_review_status(result, '问题')
+
+    def _edit_selected_monitor_review_note(self):
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
+        if result:
+            self._edit_result_review_note(result)
 
     def _toggle_scan(self):
         """切换手动模式下的扫描状态"""
@@ -1563,20 +1829,10 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
     
     def _update_result(self, result: Dict[str, Any]):
         """更新单个文件结果"""
-        file_path = result['file']
-        file_name = Path(file_path).name
-        issues = "; ".join(result.get('issues', []))
-        tc = result.get('details', {}).get('timecodes_summary', {})
-        timecodes = " | ".join(filter(None, [tc.get('bad_frames', ''), tc.get('glitch_frames', ''), tc.get('tearing_frames', '')]))
+        self._ensure_result_review_fields(result)
 
         if not result['passed']:
-            # 仅展示有问题的素材
-            item_id = self.result_tree.insert('', tk.END, values=(
-                file_name,
-                issues[:100] + "..." if len(issues) > 100 else issues,
-                timecodes[:120] + "..." if len(timecodes) > 120 else timecodes
-            ))
-            self._result_tree_items[item_id] = result
+            self._refresh_manual_result_tree()
         
         # 更新进度条
         progress_percent = (self.scanned_size / self.total_size * 100) if self.total_size > 0 else 0
@@ -1598,7 +1854,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         
         # 日志
         status_icon = "✓" if result['passed'] else "✗"
-        self._log(f"{status_icon} {file_name}")
+        self._log(f"{status_icon} {Path(result['file']).name}")
         if not result['passed']:
             for issue in result['issues']:
                 self._log(f"    ⚠ {issue}")
@@ -1672,6 +1928,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
     
     def _show_detail_dialog(self, result: Dict[str, Any]):
         """显示详情对话框"""
+        self._ensure_result_review_fields(result)
         dialog = tk.Toplevel(self.root)
         dialog.title(f"文件详情 - {Path(result['file']).name}")
         dialog.geometry("700x500")
@@ -1681,66 +1938,78 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         text = scrolledtext.ScrolledText(dialog, wrap=tk.WORD, padx=10, pady=10)
         text.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
         
-        # 添加内容
-        text.insert(tk.END, f"文件: {result['file']}\n")
-        text.insert(tk.END, f"类型: {result['type']}\n")
-        text.insert(tk.END, f"状态: {'通过' if result['passed'] else '有问题'}\n")
-        text.insert(tk.END, f"检测时间: {result['timestamp']}\n")
-        text.insert(tk.END, "\n" + "=" * 60 + "\n\n")
-        
-        # 媒体信息
-        if 'media_info' in result.get('details', {}):
-            info = result['details']['media_info']
-            text.insert(tk.END, "媒体信息:\n")
-            if info.get('duration'):
-                text.insert(tk.END, f"  时长: {info['duration']:.1f} 秒\n")
-            if info.get('video_codec'):
-                text.insert(tk.END, f"  视频编码: {info['video_codec']}\n")
-                text.insert(tk.END, f"  分辨率: {info['width']}x{info['height']}\n")
-                if info.get('fps'):
-                    text.insert(tk.END, f"  帧率: {info['fps']:.2f} fps\n")
-            if info.get('audio_codec'):
-                text.insert(tk.END, f"  音频编码: {info['audio_codec']}\n")
-            if info.get('bit_rate'):
-                text.insert(tk.END, f"  比特率: {info['bit_rate'] / 1000:.0f} kbps\n")
-            text.insert(tk.END, "\n")
-        
-        # 问题列表
-        if result['issues']:
-            text.insert(tk.END, "问题列表:\n")
-            for i, issue in enumerate(result['issues'], 1):
-                text.insert(tk.END, f"  {i}. {issue}\n")
-            text.insert(tk.END, "\n")
-        
-        details = result.get('details', {})
-        timecodes = details.get('timecodes_summary', {})
-        if any(timecodes.values()):
-            text.insert(tk.END, "问题时间码:\n")
-            if timecodes.get('bad_frames'):
-                text.insert(tk.END, f"  - 坏帧: {timecodes['bad_frames']}\n")
-            if timecodes.get('glitch_frames'):
-                text.insert(tk.END, f"  - 花帧: {timecodes['glitch_frames']}\n")
-            if timecodes.get('tearing_frames'):
-                text.insert(tk.END, f"  - 撕裂帧: {timecodes['tearing_frames']}\n")
-            text.insert(tk.END, "\n")
+        def render_detail():
+            text.config(state='normal')
+            text.delete('1.0', tk.END)
+            text.insert(tk.END, f"文件: {result['file']}\n")
+            text.insert(tk.END, f"类型: {result['type']}\n")
+            text.insert(tk.END, f"机器检测: {'通过' if result['passed'] else '有问题'}\n")
+            text.insert(tk.END, f"审核状态: {self._get_review_display(result)}\n")
+            if result.get('review_timestamp'):
+                text.insert(tk.END, f"审核时间: {result['review_timestamp']}\n")
+            if result.get('review_note'):
+                text.insert(tk.END, f"审核备注: {result['review_note']}\n")
+            text.insert(tk.END, f"检测时间: {result['timestamp']}\n")
+            text.insert(tk.END, "\n" + "=" * 60 + "\n\n")
 
-        glitch_frames = details.get('glitch_frames', {})
-        if glitch_frames.get('black_segments'):
-            text.insert(tk.END, "黑场异常片段:\n")
-            for seg in glitch_frames['black_segments'][:20]:
-                text.insert(tk.END, f"  - {seg['start_tc']} ~ {seg['end_tc']} (时长: {seg['duration']:.3f}s)\n")
-            text.insert(tk.END, "\n")
+            if 'media_info' in result.get('details', {}):
+                info = result['details']['media_info']
+                text.insert(tk.END, "媒体信息:\n")
+                if info.get('duration'):
+                    text.insert(tk.END, f"  时长: {info['duration']:.1f} 秒\n")
+                if info.get('video_codec'):
+                    text.insert(tk.END, f"  视频编码: {info['video_codec']}\n")
+                    text.insert(tk.END, f"  分辨率: {info['width']}x{info['height']}\n")
+                    if info.get('fps'):
+                        text.insert(tk.END, f"  帧率: {info['fps']:.2f} fps\n")
+                if info.get('audio_codec'):
+                    text.insert(tk.END, f"  音频编码: {info['audio_codec']}\n")
+                if info.get('bit_rate'):
+                    text.insert(tk.END, f"  比特率: {info['bit_rate'] / 1000:.0f} kbps\n")
+                text.insert(tk.END, "\n")
 
-        if glitch_frames.get('freeze_segments'):
-            text.insert(tk.END, "冻结异常片段:\n")
-            for seg in glitch_frames['freeze_segments'][:20]:
-                text.insert(tk.END, f"  - {seg['start_tc']} ~ {seg['end_tc']} (时长: {seg['duration']:.3f}s)\n")
-            text.insert(tk.END, "\n")
-        
-        text.config(state='disabled')
-        
-        # 关闭按钮
-        ttk.Button(dialog, text="关闭", command=dialog.destroy).pack(pady=10)
+            if result['issues']:
+                text.insert(tk.END, "问题列表:\n")
+                for i, issue in enumerate(result['issues'], 1):
+                    text.insert(tk.END, f"  {i}. {issue}\n")
+                text.insert(tk.END, "\n")
+
+            details = result.get('details', {})
+            timecodes = details.get('timecodes_summary', {})
+            if any(timecodes.values()):
+                text.insert(tk.END, "问题时间码:\n")
+                if timecodes.get('bad_frames'):
+                    text.insert(tk.END, f"  - 坏帧: {timecodes['bad_frames']}\n")
+                if timecodes.get('glitch_frames'):
+                    text.insert(tk.END, f"  - 花帧: {timecodes['glitch_frames']}\n")
+                if timecodes.get('tearing_frames'):
+                    text.insert(tk.END, f"  - 撕裂帧: {timecodes['tearing_frames']}\n")
+                text.insert(tk.END, "\n")
+
+            glitch_frames = details.get('glitch_frames', {})
+            if glitch_frames.get('black_segments'):
+                text.insert(tk.END, "黑场异常片段:\n")
+                for seg in glitch_frames['black_segments'][:20]:
+                    text.insert(tk.END, f"  - {seg['start_tc']} ~ {seg['end_tc']} (时长: {seg['duration']:.3f}s)\n")
+                text.insert(tk.END, "\n")
+
+            if glitch_frames.get('freeze_segments'):
+                text.insert(tk.END, "冻结异常片段:\n")
+                for seg in glitch_frames['freeze_segments'][:20]:
+                    text.insert(tk.END, f"  - {seg['start_tc']} ~ {seg['end_tc']} (时长: {seg['duration']:.3f}s)\n")
+                text.insert(tk.END, "\n")
+
+            text.config(state='disabled')
+
+        render_detail()
+
+        button_row = ttk.Frame(dialog)
+        button_row.pack(fill=tk.X, padx=10, pady=(0, 10))
+        ttk.Button(button_row, text="播放素材", command=lambda: self._play_result_media(result)).pack(side=tk.LEFT)
+        ttk.Button(button_row, text="标记为通过", command=lambda: (self._set_result_review_status(result, '通过'), render_detail())).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(button_row, text="标记为问题", command=lambda: (self._set_result_review_status(result, '问题'), render_detail())).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(button_row, text="编辑备注", command=lambda: (self._edit_result_review_note(result), render_detail())).pack(side=tk.LEFT, padx=(8, 0))
+        ttk.Button(button_row, text="关闭", command=dialog.destroy).pack(side=tk.RIGHT)
     
     def _export_report(self):
         """导出报告"""
@@ -1763,6 +2032,8 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             total = len(self.results)
             passed = sum(1 for r in self.results if r['passed'])
             failed = total - passed
+            flagged_results = [r for r in self.results if not r['passed']]
+            review_summary = self._get_review_summary_counts(flagged_results)
             
             with open(file_path, 'w', encoding='utf-8') as f:
                 f.write("=" * 80 + "\n")
@@ -1772,6 +2043,11 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 f.write(f"总计: {total} 个文件\n")
                 f.write(f"通过: {passed} 个\n")
                 f.write(f"问题: {failed} 个\n\n")
+                if failed > 0:
+                    f.write("人工审核统计:\n")
+                    f.write(f"  - 未审核: {review_summary['unreviewed']} 个\n")
+                    f.write(f"  - 人工通过: {review_summary['passed']} 个\n")
+                    f.write(f"  - 人工问题: {review_summary['problem']} 个\n\n")
                 
                 if failed > 0:
                     f.write("-" * 80 + "\n")
@@ -1780,8 +2056,12 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                     
                     for result in self.results:
                         if not result['passed']:
+                            self._ensure_result_review_fields(result)
                             f.write(f"文件: {result['file']}\n")
                             f.write(f"类型: {result['type']}\n")
+                            f.write(f"审核状态: {self._get_review_display(result)}\n")
+                            if result.get('review_note'):
+                                f.write(f"审核备注: {result['review_note']}\n")
                             
                             if result['issues']:
                                 f.write("问题:\n")
@@ -2011,6 +2291,7 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             result = local_checker.check_file(file_path, self.monitor_stop_event)
             
             if result:
+                result['detected_at'] = datetime.now().strftime('%H:%M:%S')
                 # 线程安全地记录已扫描
                 with self._monitor_lock:
                     self._remember_scanned_file(file_path, file_state, result)
@@ -2154,22 +2435,10 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
     
     def _update_monitor_result(self, result: Dict[str, Any]):
         """更新监控结果"""
-        file_path = result['file']
-        file_name = Path(file_path).name
-        issues = "; ".join(result.get('issues', []))
-        tc = result.get('details', {}).get('timecodes_summary', {})
-        timecodes = " | ".join(filter(None, [tc.get('bad_frames', ''), tc.get('glitch_frames', ''), tc.get('tearing_frames', '')]))
-        check_time = datetime.now().strftime('%H:%M:%S')
+        self._ensure_result_review_fields(result)
 
         if not result['passed']:
-            # 仅展示有问题的素材
-            item_id = self.monitor_result_tree.insert('', 0, values=(  # 插入到顶部
-                file_name,
-                issues[:80] + "..." if len(issues) > 80 else issues,
-                timecodes[:100] + "..." if len(timecodes) > 100 else timecodes,
-                check_time
-            ))
-            self._monitor_result_tree_items[item_id] = result
+            self._refresh_monitor_result_tree()
         
         # 更新统计
         self.monitor_scanned_label.config(text=f"已扫描: {len(self.scanned_files_set)} 个文件")
@@ -2222,6 +2491,8 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
             total = len(self.monitor_results)
             passed = sum(1 for r in self.monitor_results if r['passed'])
             failed = total - passed
+            flagged_results = [r for r in self.monitor_results if not r['passed']]
+            review_summary = self._get_review_summary_counts(flagged_results)
             
             monitor_duration = time.time() - self.monitor_start_time if self.monitor_start_time > 0 else 0
             
@@ -2236,6 +2507,11 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                 f.write(f"检测结果: {total} 个\n")
                 f.write(f"通过: {passed} 个\n")
                 f.write(f"问题: {failed} 个\n\n")
+                if failed > 0:
+                    f.write("人工审核统计:\n")
+                    f.write(f"  - 未审核: {review_summary['unreviewed']} 个\n")
+                    f.write(f"  - 人工通过: {review_summary['passed']} 个\n")
+                    f.write(f"  - 人工问题: {review_summary['problem']} 个\n\n")
                 
                 if failed > 0:
                     f.write("-" * 80 + "\n")
@@ -2244,9 +2520,13 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
                     
                     for result in self.monitor_results:
                         if not result['passed']:
+                            self._ensure_result_review_fields(result)
                             f.write(f"文件: {result['file']}\n")
                             f.write(f"类型: {result['type']}\n")
                             f.write(f"检测时间: {result['timestamp']}\n")
+                            f.write(f"审核状态: {self._get_review_display(result)}\n")
+                            if result.get('review_note'):
+                                f.write(f"审核备注: {result['review_note']}\n")
                             
                             if result['issues']:
                                 f.write("问题:\n")

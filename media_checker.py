@@ -235,6 +235,25 @@ class MediaChecker:
             return 'fps=5,scale=1280:-2:flags=fast_bilinear,blackdetect=d=0.08:pix_th=0.10,signalstats=stat=tout+vrep+brng,idet,metadata=print:file=-'
         return 'fps=3,scale=960:-2:flags=fast_bilinear,blackdetect=d=0.10:pix_th=0.10,idet,metadata=print:file=-'
 
+    def _get_visual_issue_thresholds(self) -> Dict[str, float]:
+        if self.scan_profile == 'full':
+            return {
+                'black_fragment_min_duration': 0.08,
+                'black_fragment_max_duration': 0.60,
+                'black_fragment_count': 2,
+            }
+        if self.scan_profile == 'balanced':
+            return {
+                'black_fragment_min_duration': 0.08,
+                'black_fragment_max_duration': 0.75,
+                'black_fragment_count': 3,
+            }
+        return {
+            'black_fragment_min_duration': 0.10,
+            'black_fragment_max_duration': 0.90,
+            'black_fragment_count': 3,
+        }
+
     def _get_file_size_gb(self, file_size_bytes: int) -> float:
         if not file_size_bytes or file_size_bytes <= 0:
             return 0.0
@@ -689,7 +708,7 @@ class MediaChecker:
             issue_stop_patterns = [
                 re.compile(r'error decoding|Invalid data|corrupt|missing frame|concealing errors|frame corrupt', re.IGNORECASE),
                 re.compile(r'black_start:', re.IGNORECASE),
-                re.compile(r'lavfi\.signalstats\.(tout|vrep|brng)=(\d*[1-9]\d*)', re.IGNORECASE),
+                re.compile(r'lavfi\.signalstats\.(tout|vrep)=(\d*[1-9]\d*)', re.IGNORECASE),
             ]
             success, stdout, stderr, threshold_reached = self._run_ffmpeg_interruptible(
                 cmd,
@@ -746,7 +765,7 @@ class MediaChecker:
                 'output_excerpt': self._truncate_text(output),
             }
             
-            error_types = set()
+            decoding_error_types = set()
             corrupted_timecodes = []
             error_patterns = [
                 (r'error decoding', '解码错误'),
@@ -759,7 +778,7 @@ class MediaChecker:
             ]
             for pattern, label in error_patterns:
                 if re.search(pattern, output, re.IGNORECASE):
-                    error_types.add(label)
+                    decoding_error_types.add(label)
             for line in output.splitlines():
                 if re.search(r'error decoding|Invalid data|corrupt|missing frame|concealing errors|Error at|frame corrupt', line, re.IGNORECASE):
                     m = re.search(r'time=(\d{2}:\d{2}:\d{2}\.\d+)', line)
@@ -780,6 +799,7 @@ class MediaChecker:
             sampling_fps = self._get_profile_sampling_fps() or max(1, int(round(float(info.get('fps') or 25))))
             black_frame_estimate = sum(max(1, int(round(seg['duration'] * sampling_fps))) for seg in black_segments)
 
+            visual_thresholds = self._get_visual_issue_thresholds()
             freeze_segments = []
 
             tout_count = len(re.findall(r'lavfi\.signalstats\.tout=(\d*[1-9]\d*)', output))
@@ -789,27 +809,22 @@ class MediaChecker:
             yavg_values = re.findall(r'lavfi\.signalstats\.YAVG=([\d.]+)', output)
             satavg_values = re.findall(r'lavfi\.signalstats\.SATAVG=([\d.]+)', output)
             
-            glitch_count = 0
-            glitch_details = {}
-            if black_frame_estimate > 0:
-                glitch_count += black_frame_estimate
-                glitch_details['black_frame_estimate'] = black_frame_estimate
-            
+            glitch_details = {
+                'black_frame_estimate': black_frame_estimate,
+                'freeze_segment_count': 0,
+                'significant_freeze_segment_count': 0,
+            }
             if yavg_values:
                 yavg_floats = [float(v) for v in yavg_values]
-                yavg_avg = sum(yavg_floats) / len(yavg_floats)
-                abnormal_brightness = sum(1 for v in yavg_floats if abs(v - yavg_avg) > 50)
-                if abnormal_brightness > len(yavg_values) * 0.1:
-                    glitch_count += abnormal_brightness
-                    glitch_details['brightness_abnormal'] = abnormal_brightness
+                glitch_details['yavg_min'] = round(min(yavg_floats), 3)
+                glitch_details['yavg_max'] = round(max(yavg_floats), 3)
+                glitch_details['yavg_span'] = round(max(yavg_floats) - min(yavg_floats), 3)
                     
             if satavg_values:
                 satavg_floats = [float(v) for v in satavg_values]
-                satavg_avg = sum(satavg_floats) / len(satavg_floats)
-                abnormal_saturation = sum(1 for v in satavg_floats if abs(v - satavg_avg) > 50)
-                if abnormal_saturation > len(satavg_values) * 0.1:
-                    glitch_count += abnormal_saturation
-                    glitch_details['saturation_abnormal'] = abnormal_saturation
+                glitch_details['satavg_min'] = round(min(satavg_floats), 3)
+                glitch_details['satavg_max'] = round(max(satavg_floats), 3)
+                glitch_details['satavg_span'] = round(max(satavg_floats) - min(satavg_floats), 3)
 
             progressive = re.findall(r'lavfi\.idet\.single\.progressive=(\d+)', output)
             tff = re.findall(r'lavfi\.idet\.single\.tff=(\d+)', output)
@@ -831,19 +846,34 @@ class MediaChecker:
             
             min_issue_count = 30 if self.scan_profile == 'full' else (10 if self.scan_profile == 'balanced' else 5)
             severe_tout = tout_count >= min_issue_count and tout_ratio > 0.3
-            severe_vrep = vrep_count >= min_issue_count and vrep_ratio > 0.3
-            severe_brng = brng_count >= min_issue_count and brng_ratio > 0.8
+            severe_vrep = vrep_count >= (min_issue_count * 2) and vrep_ratio > 0.5
+            severe_brng = brng_count >= (min_issue_count * 4) and brng_ratio > 0.95
+
+            fragmented_black_segments = [
+                seg for seg in black_segments
+                if visual_thresholds['black_fragment_min_duration'] <= seg['duration'] <= visual_thresholds['black_fragment_max_duration']
+            ]
+            black_burst_detected = len(fragmented_black_segments) >= int(visual_thresholds['black_fragment_count'])
+            if black_burst_detected:
+                glitch_details['black_fragment_count'] = len(fragmented_black_segments)
+                glitch_details['black_fragment_durations'] = [
+                    round(seg['duration'], 3) for seg in fragmented_black_segments[:10]
+                ]
+
             if severe_tout:
-                error_types.add('时间轴异常')
+                glitch_details['tout_count'] = tout_count
+                glitch_details['tout_ratio'] = round(tout_ratio, 4)
             if severe_vrep:
-                error_types.add('帧重复')
+                glitch_details['vrep_count'] = vrep_count
+                glitch_details['vrep_ratio'] = round(vrep_ratio, 4)
             if severe_brng:
-                error_types.add('亮度范围异常')
+                glitch_details['brng_warning_count'] = brng_count
+                glitch_details['brng_warning_ratio'] = round(brng_ratio, 4)
             
             corrupted_result = {
-                'has_corrupted': len(error_types) > 0,
-                'error_count': len(error_types) + tout_count + vrep_count + brng_count,
-                'error_types': list(error_types),
+                'has_corrupted': len(decoding_error_types) > 0 or severe_tout or severe_vrep,
+                'error_count': len(decoding_error_types) + (tout_count if severe_tout else 0) + (vrep_count if severe_vrep else 0),
+                'error_types': list(decoding_error_types),
                 'timecodes': corrupted_timecodes,
                 'tout_count': tout_count,
                 'vrep_count': vrep_count,
@@ -870,15 +900,15 @@ class MediaChecker:
             }
 
             glitch_timecodes = []
-            for seg in black_segments:
-                if seg['duration'] >= (0.08 if self.scan_profile != 'fast' else 0.10):
+            if black_burst_detected:
+                for seg in fragmented_black_segments:
                     glitch_timecodes.append(seg['start_tc'])
-            if severe_tout or severe_vrep or severe_brng:
-                glitch_timecodes.append(self._format_timecode(0.0))
             glitch_timecodes = sorted(set(glitch_timecodes))
+
+            glitch_count = len(fragmented_black_segments) if black_burst_detected else 0
             
             glitch_result = {
-                'has_glitch': glitch_count > 0 or len(glitch_timecodes) > 0,
+                'has_glitch': bool(black_burst_detected),
                 'glitch_count': glitch_count,
                 'glitch_details': glitch_details,
                 'black_segments': black_segments,
@@ -917,12 +947,15 @@ class MediaChecker:
             if corrupted_result['has_corrupted']:
                 result['passed'] = False
                 issues = []
-                if error_types:
+                if decoding_error_types:
                     tc = self._build_timecode_summary(corrupted_result.get('timecodes', []))
-                    issues.append(f"检测到坏帧: {', '.join(error_types)}" + (f" @ {tc}" if tc else ""))
-                if severe_tout: issues.append(f"时间异常帧: {tout_count}")
-                if severe_vrep: issues.append(f"重复帧: {vrep_count}")
-                if severe_brng: issues.append(f"亮度异常帧: {brng_count}")
+                    issues.append(f"检测到坏帧: {', '.join(decoding_error_types)}" + (f" @ {tc}" if tc else ""))
+                if severe_tout:
+                    issues.append(f"时间轴异常帧过多: {tout_count} 帧 (占比 {tout_ratio:.1%})")
+                if severe_vrep:
+                    issues.append(f"重复帧异常过多: {vrep_count} 帧 (占比 {vrep_ratio:.1%})")
+                if severe_brng:
+                    issues.append(f"亮度范围告警: {brng_count} 帧 (占比 {brng_ratio:.1%})")
                 result['issues'].extend(issues)
                 
             if tearing_result['has_tearing']:
@@ -932,8 +965,16 @@ class MediaChecker:
                 
             if glitch_result['has_glitch']:
                 result['passed'] = False
+                glitch_issue_parts = []
+                if black_burst_detected:
+                    glitch_issue_parts.append(f"短促黑场异常 {len(fragmented_black_segments)} 处")
                 tc = self._build_timecode_summary(glitch_result.get('timecodes', []))
-                result['issues'].append(f"检测到花帧/画面异常: {max(glitch_result['glitch_count'], len(glitch_result['timecodes']))} 处" + (f" @ {tc}" if tc else ""))
+                issue_text = "检测到疑似画面异常"
+                if glitch_issue_parts:
+                    issue_text += f": {'；'.join(glitch_issue_parts)}"
+                if tc:
+                    issue_text += f" @ {tc}"
+                result['issues'].append(issue_text)
 
             if auto_abort:
                 result['passed'] = False
