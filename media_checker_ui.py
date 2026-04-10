@@ -897,6 +897,9 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         """初始化结果列表交互"""
         self.manual_result_menu = tk.Menu(self.root, tearoff=0)
         self.manual_result_menu.add_command(label="查看素材问题详情", command=self._show_detail)
+        self.manual_open_with_menu = tk.Menu(self.manual_result_menu, tearoff=0)
+        self._populate_open_with_menu(self.manual_open_with_menu, self._open_selected_manual_with_player)
+        self.manual_result_menu.add_cascade(label="打开方式", menu=self.manual_open_with_menu)
         self.manual_result_menu.add_separator()
         self.manual_result_menu.add_command(label="标记为通过", command=self._mark_selected_manual_passed)
         self.manual_result_menu.add_command(label="标记为问题", command=self._mark_selected_manual_problem)
@@ -906,6 +909,9 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
 
         self.monitor_result_menu = tk.Menu(self.root, tearoff=0)
         self.monitor_result_menu.add_command(label="查看素材问题详情", command=self._show_monitor_detail)
+        self.monitor_open_with_menu = tk.Menu(self.monitor_result_menu, tearoff=0)
+        self._populate_open_with_menu(self.monitor_open_with_menu, self._open_selected_monitor_with_player)
+        self.monitor_result_menu.add_cascade(label="打开方式", menu=self.monitor_open_with_menu)
         self.monitor_result_menu.add_separator()
         self.monitor_result_menu.add_command(label="标记为通过", command=self._mark_selected_monitor_passed)
         self.monitor_result_menu.add_command(label="标记为问题", command=self._mark_selected_monitor_problem)
@@ -946,6 +952,53 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         return item_id
 
     def _play_result_media(self, result: Dict[str, Any]):
+        self._open_result_media_with_player(result, 'default')
+
+    def _get_open_with_options(self) -> List[Tuple[str, str]]:
+        system = platform.system()
+        if system == 'Darwin':
+            return [
+                ('系统默认', 'default'),
+                ('QuickTime Player', 'mac_app:QuickTime Player'),
+                ('IINA', 'mac_app:IINA'),
+                ('VLC', 'mac_app:VLC'),
+                ('MPV', 'mac_app:mpv'),
+                ('选择其他播放器...', 'custom_picker'),
+            ]
+        if system == 'Windows':
+            return [
+                ('系统默认', 'default'),
+                ('VLC', 'win_exe:vlc'),
+                ('MPV', 'win_exe:mpv'),
+                ('选择其他播放器...', 'custom_picker'),
+            ]
+        return [
+            ('系统默认', 'default'),
+            ('VLC', 'linux_cmd:vlc'),
+            ('MPV', 'linux_cmd:mpv'),
+            ('选择其他播放器...', 'custom_picker'),
+        ]
+
+    def _populate_open_with_menu(self, menu: tk.Menu, callback):
+        for label, player_id in self._get_open_with_options():
+            menu.add_command(label=label, command=lambda pid=player_id: callback(pid))
+
+    def _choose_custom_player(self) -> Optional[str]:
+        system = platform.system()
+        if system == 'Darwin':
+            app_path = filedialog.askdirectory(title='选择播放器应用（.app）')
+            if not app_path:
+                return None
+            if not app_path.lower().endswith('.app'):
+                messagebox.showwarning("提示", "请选择 .app 播放器应用")
+                return None
+            return f'custom_app:{app_path}'
+        player_path = filedialog.askopenfilename(title='选择播放器可执行文件')
+        if not player_path:
+            return None
+        return f'custom_exec:{player_path}'
+
+    def _open_result_media_with_player(self, result: Dict[str, Any], player_id: str):
         file_path = result.get('file')
         if not file_path:
             messagebox.showerror("错误", "无法获取素材文件路径")
@@ -953,8 +1006,41 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         if not Path(file_path).exists():
             messagebox.showerror("错误", f"素材文件不存在:\n{file_path}")
             return
+        selected_player = player_id
+        if selected_player == 'custom_picker':
+            selected_player = self._choose_custom_player()
+            if not selected_player:
+                return
         try:
-            subprocess.run(['open', file_path], check=True, capture_output=True, text=True)
+            system = platform.system()
+            if selected_player == 'default':
+                if system == 'Darwin':
+                    cmd = ['open', file_path]
+                elif system == 'Windows':
+                    os.startfile(file_path)  # type: ignore[attr-defined]
+                    return
+                else:
+                    cmd = ['xdg-open', file_path]
+            elif selected_player.startswith('mac_app:'):
+                app_name = selected_player.split(':', 1)[1]
+                cmd = ['open', '-a', app_name, file_path]
+            elif selected_player.startswith('custom_app:'):
+                app_path = selected_player.split(':', 1)[1]
+                cmd = ['open', '-a', app_path, file_path]
+            elif selected_player.startswith('win_exe:'):
+                exe_name = selected_player.split(':', 1)[1]
+                cmd = [exe_name, file_path]
+            elif selected_player.startswith('linux_cmd:'):
+                exe_name = selected_player.split(':', 1)[1]
+                cmd = [exe_name, file_path]
+            elif selected_player.startswith('custom_exec:'):
+                exec_path = selected_player.split(':', 1)[1]
+                cmd = [exec_path, file_path]
+            else:
+                messagebox.showerror("错误", f"不支持的播放器配置: {selected_player}")
+                return
+
+            subprocess.run(cmd, check=True, capture_output=True, text=True)
         except subprocess.CalledProcessError as e:
             error_message = (e.stderr or e.stdout or str(e)).strip()
             messagebox.showerror("错误", f"打开素材失败:\n{error_message}")
@@ -1015,6 +1101,16 @@ A: 点击"停止扫描"按钮,会立即终止当前检测。
         result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
         if result:
             self._reveal_result_media(result)
+
+    def _open_selected_manual_with_player(self, player_id: str):
+        result = self._get_tree_result(self.result_tree, self._result_tree_items)
+        if result:
+            self._open_result_media_with_player(result, player_id)
+
+    def _open_selected_monitor_with_player(self, player_id: str):
+        result = self._get_tree_result(self.monitor_result_tree, self._monitor_result_tree_items)
+        if result:
+            self._open_result_media_with_player(result, player_id)
 
     def _extract_result_file_snapshot(self, result: Dict[str, Any]) -> Dict[str, Any]:
         diagnostics = result.get('details', {}).get('diagnostics', {})

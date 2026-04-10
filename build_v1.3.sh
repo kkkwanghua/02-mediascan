@@ -1,5 +1,5 @@
 #!/bin/bash
-# 媒体素材检测工具 v1.4.0 打包脚本
+# 媒体素材检测工具 v1.4.1 打包脚本
 
 VERSION=$(python3 -c 'from version import VERSION; print(VERSION)')
 

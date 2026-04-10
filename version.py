@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Project version metadata."""
 
-VERSION = "1.4.0"
+VERSION = "1.4.1"
 
 
 def short_version() -> str:
