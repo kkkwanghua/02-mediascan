@@ -55,3 +55,9 @@ htmlcov/
 
 # Runtime data
 .scanned_files.json
+
+# FFmpeg 运行时目录（由 ffmpeg_packages/*.zip 首次启动自动解压生成，勿提交）
+.ffmpeg/
+
+# PyInstaller 构建缓存
+.pyinstaller_cache/
