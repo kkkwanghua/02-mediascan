@@ -1,69 +1,19 @@
 # FFmpeg 离线安装说明
 
-当前版本: `1.3.5`
+当前版本: `1.5.0`
 
-本项目只使用一种 FFmpeg 安装方式:
+本项目内置 `ffmpeg_packages/` 静态压缩包，支持完全离线部署与只读 `.app` 运行：
 
-- 使用项目目录 `ffmpeg_packages/` 中的内置静态安装包
-- 自动离线安装到程序目录 `.ffmpeg/`
-- 同时要求并安装 `ffmpeg` 和 `ffprobe`
-- 只要任意一个缺失,程序启动时就会自动尝试修复安装
-
-## 安装触发条件
-
-程序启动时会检查:
-
-```bash
-.ffmpeg/ffmpeg
-.ffmpeg/ffprobe
-```
-
-结果:
-- 两者都存在: 直接启动
-- 任意一个缺失: 自动执行离线安装
-
-## 安装包放置位置
-
-将静态编译压缩包放到:
-
-```text
-ffmpeg_packages/
-```
-
-支持的压缩格式:
-- `.zip`
-- `.tar.gz`
-- `.tar.xz`
-- `.tar`
-- `.7z`
-
-## 安装结果
-
-离线安装成功后,程序目录会生成:
-
-```text
-.ffmpeg/ffmpeg
-.ffmpeg/ffprobe
-```
+- 查找优先级：打包内置 `.ffmpeg/` → 脚本目录 `.ffmpeg/` → 用户缓存目录（macOS `~/Library/Caches/MediaScan/ffmpeg/`）→ 系统 `PATH`
+- 若缺失 `ffmpeg` 或 `ffprobe`，GUI 首次启动时会自动从 `ffmpeg_packages/` 流式解压到用户缓存目录，无需网络或写入 `.app` 包内部
+- 支持的压缩格式：`.zip`、`.tar.gz`、`.tar.xz`、`.tar`、`.7z`
 
 ## 验证方式
 
-可手动检查:
-
-```bash
-.ffmpeg/ffmpeg -version
-.ffmpeg/ffprobe -version
-```
-
-或在 GUI 中使用:
+在 GUI 菜单栏中点击：
 
 ```text
 工具 -> 检查 FFmpeg 状态
 ```
 
-## 当前约束
-
-- 不再使用 Homebrew、APT、Winget、Chocolatey
-- 不再使用 pip 安装
-- 不再从网络下载 FFmpeg
-- 适用于断网和受限环境
+或点击「工具 -> 安装/更新 FFmpeg」手动重新解压。

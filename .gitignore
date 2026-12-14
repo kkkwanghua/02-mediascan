@@ -40,23 +40,23 @@ Thumbs.db
 
 # Logs
 *.log
+crash_log.txt*
 
 # Environment variables
 .env
 .env.local
 
-# Test coverage
+# Test coverage & generated test media
 .coverage
 htmlcov/
-
-# Temporary files
-*.tmp
-*.bak
+test_*.mp4
+test_*.wav
 
 # Runtime data
 .scanned_files.json
+.review_status.json
 
-# FFmpeg 运行时目录（由 ffmpeg_packages/*.zip 首次启动自动解压生成，勿提交）
+# FFmpeg 运行时目录（由 ffmpeg_packages/*.zip 首次启动自动解压到用户缓存目录，勿提交）
 .ffmpeg/
 
 # PyInstaller 构建缓存

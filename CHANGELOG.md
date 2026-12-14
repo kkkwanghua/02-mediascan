@@ -1,5 +1,53 @@
 # 更新日志
 
+## 版本 1.6.0 (2026-12-14)
+
+### 新增与体验改进
+
+- 新增独立标签页「音频检测 (WAV)」（手动批量扫描模式，与视频扫描/监控完全隔离），支持拖放文件夹或单个 WAV/BWF 文件，默认全片扫描：
+  - 纯标准库 RIFF / RF64 / BW64 容器头完整性与物理尾部截断校验（支持 4GB 以上多轨 Poly WAV）。
+  - FFmpeg 全片无损 `s32le` PCM 流式解码 + 解码硬错误与实际解码时长一致性校验。
+  - 智能中途绝对数字零中断检测：自动识别并忽略全程全零的未启用空轨，精准定位单轨及多轨同步中断时间码与持续时长（最短阈值 5–500ms 可调，默认 20ms），同时检出全轨全零空文件。
+  - 可选极端满幅跳变数字爆音/坏块白噪检测开关（默认保守阈值，防止现场打板/拍手误报）。
+- 内置离线 IINA 播放器与异常时间码精准跳转：
+  - 新增 `player_packages/IINA.zip` 离线打包（`build_standalone.py` 与 `.spec` 自动打包），支持无网电脑自动用 `ditto` 解压至 `~/Library/Caches/MediaScan/player/IINA.app`（若本机已安装 `/Applications/IINA.app` 则优先复用）。
+  - 通过 `iina-cli --no-stdin --mpv-start=...` 支持一键跳转至异常时间点前 2 秒开始播放（同时兼容 VLC/MPV 跳转）；详情弹窗新增异常时间点下拉跳转栏。
+- 审核交互优化：取消问题列表的双击播放，将所有播放操作统一收口至右键菜单；精简视频手动、视频监控与音频扫描的状态显示栏，不再堆砌显示不全的文件名。
+- 视频检测零误报补强：新增静默截断/提前 EOF 校验（对比实际解码时间码与预期扫描时长，为 `TURBO` 档保留 GOP 容差），补充纯底层硬损坏关键词（`unexpected eof`、`truncated`、`moov atom not found`、`invalid nal unit`、`error while decoding`），保持黑屏与画面阈值不变。
+
+---
+
+## 版本 1.5.0 (2026-12-11)
+
+### 新增与体验改进
+
+- 新增可配置单条扫描时长选项：支持在手动模式、自动监控模式和命令行（`--max-scan-minutes`）设置 `1-90` 分钟（默认 `5` 分钟）或勾选「全片不限」，并在状态栏、详情弹窗、导出报告和诊断 JSON 中明确标注扫描范围及是否按时长上限截断。
+- 扫描速度大幅优化：`FAST` 默认档启用 `-skip_frame noref`、去除 `metadata=print` 管道开销（改解析 `idet` stderr 汇总行）、跳过音轨/字幕/数据轨（`-an -sn -dn`），并按 CPU 核心数智能调节并发路数与每进程 `-threads` 预算；新增 `极速 (TURBO)` 仅关键帧初筛档位、并发数选择与 GPU 硬件解码开关。
+- 全面升级扫描状态、速度与实时日志显示：接入 FFmpeg 实时进度与倍速回调，实时展示当前检测素材、时间码进度、倍速/吞吐（MB/s）、预计剩余时间（ETA），并在手动模式新增上下可分栏实时日志面板。
+- 界面新增检测档位选择（`极速 TURBO` / `快速 FAST` / `均衡 BALANCED` / `深度 FULL`）、单文件选择按钮以及「重置监控历史」入口，常用扫描选项自动持久化记忆。
+- 新增纯标准库 macOS 原生拖放模块（`drop_target.py`），手动扫描路径栏支持直接拖入文件夹或视频文件，自动监控路径栏支持直接拖入文件夹，并随标签页切换自动同步热区。
+- 菜单栏「导出报告 / 下载运行日志」自动跟随当前激活的标签页（手动模式或自动监控）。
+- 列表改为增量插入与 `grid` 滚动条布局，修复横向滚动条错位并避免大批量问题素材时的界面卡顿。
+
+### 稳定性与核心修复
+
+- 修复 `_extract_result_file_snapshot` 调用不存在的 `_build_file_state` 方法引发的 `AttributeError` 崩溃。
+- 彻底移除 `pkill -9 -f ffmpeg`，改由 `MediaChecker` 按实例跟踪并清理各自子进程组，避免误杀外部转码任务或手动/监控模式相互干扰；窗口关闭时自动清理所有活跃子进程。
+- 全量消除后台线程直接操作 Tkinter 控件/变量与 `root.after`，统一改用线程安全队列在主线程更新界面，并为 Spinbox 输入增加非法值兜底。
+- 重构 FFmpeg 输出读取为双线程流式增量解析（`FFmpegStreamAnalyzer`），消除 `selectors.DefaultSelector` FD 泄漏、`\r` 进度行阻塞以及 `MAX_CHUNKS` 截断问题。
+- 修复文件名含 `corrupt` 等词导致的误报；修复正常长黑场与单帧 `tout` 触发误中断的问题；为解码错误补齐最近进度时间码。
+- 修复扫描中途取消时被误判为通过并永久写入监控历史的问题。
+- 修复 `get_media_info` 在 `duration`/`bit_rate` 为 `N/A` 或存在 `attached_pic` 封面流时的解析错误；将 `idet` 移至 `scale` 之前以保留交错场信息；修复撕裂/过度交错提示文案。
+- CLI `scan_directory` 正式启用 `workers` 多线程并发，并统一使用支持隐藏/NAS 目录剪枝与可中断遍历的文件收集器。
+
+### 离线部署与工程治理
+
+- 离线 `ffmpeg_packages/` 解压目录迁移至用户可写缓存目录（macOS `~/Library/Caches/MediaScan/ffmpeg`），配置文件、扫描历史与审核记录迁移至用户应用数据目录（`~/Library/Application Support/MediaScan`）并采用临时文件 + `os.replace` 原子写入，彻底解决只读 `.app` 无法写入的问题。
+- 修复 `start.sh` 强制要求系统 `ffmpeg` 导致内置离线包无法工作的问题，并优先选用 Tk 8.6+ Python 防止 macOS 系统 Python 3.9 闪退。
+- 统一打包脚本为 `build.sh`（支持 PyInstaller 与纯标准库 `scripts/build_standalone.py` 双路径），更新 `媒体素材检测工具.spec` 固定 Bundle ID；清理废弃脚本并新增 `tests/test_media_checker.py` 单元测试套件。
+
+---
+
 ## 版本 1.4.1 (2026-04-10)
 
 ### 调整

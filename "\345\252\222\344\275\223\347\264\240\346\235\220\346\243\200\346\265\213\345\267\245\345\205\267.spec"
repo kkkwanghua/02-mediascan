@@ -5,13 +5,18 @@ with open("version.py", "r", encoding="utf-8") as f:
     exec(f.read(), version_ns)
 
 version = version_ns["VERSION"]
-version_short = version_ns["short_version"]()
+
+import os
+
+extra_datas = [('ffmpeg_packages', 'ffmpeg_packages')]
+if os.path.isdir('player_packages'):
+    extra_datas.append(('player_packages', 'player_packages'))
 
 a = Analysis(
     ['media_checker_ui.py'],
     pathex=[],
     binaries=[],
-    datas=[('ffmpeg_packages', 'ffmpeg_packages')],
+    datas=extra_datas,
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -52,6 +57,6 @@ app = BUNDLE(
     coll,
     name=f'媒体素材检测工具_v{version}.app',
     icon='icon_v1.1.icns',
-    bundle_identifier='com.mediascan.v1.4.1',
-    version=version_short,
+    bundle_identifier='com.mediascan.app',
+    version=version,
 )
