@@ -25,9 +25,6 @@
 02-mediascan/
 ├── README.md
 ├── CHANGELOG.md
-├── INSTALL_GUIDE.md
-├── GUI_GUIDE.md
-├── FFMPEG_INSTALL.md
 ├── .gitignore
 ├── version.py                   # 统一版本号定义
 ├── media_checker.py             # 核心检测引擎与 CLI（视频 + WAV 音频，无 UI 依赖）
@@ -35,7 +32,6 @@
 ├── drop_target.py               # macOS 原生拖放（ctypes + AppKit）
 ├── start.sh                     # 源码方式启动脚本（自动选择 Tk 8.6+ Python）
 ├── build.sh                     # 统一 macOS .app 构建入口
-├── 媒体素材检测工具.spec          # PyInstaller 打包配置
 ├── icon_v1.1.icns               # 应用图标
 ├── ffmpeg_packages/             # 离线静态 FFmpeg / FFprobe 压缩包
 ├── player_packages/             # 离线 IINA 压缩包（IINA.zip）
@@ -75,7 +71,7 @@ python3 media_checker.py /path/to/wavs -r --media-type audio --min-dropout-ms 20
 
 ## 构建 .app
 
-使用统一脚本 `./build.sh`（优先使用 PyInstaller，未安装时自动回退至纯标准库 `scripts/build_standalone.py`），自动打包应用代码、Python/Tk 运行时、`ffmpeg_packages/`、`player_packages/`、原生 Mach-O C 启动器与 ad-hoc 签名：
+使用统一脚本 `./build.sh`（调用纯标准库 `scripts/build_standalone.py`），自动打包应用代码、Python/Tk 运行时、`ffmpeg_packages/`、`player_packages/`、原生 Mach-O C 启动器与 ad-hoc 签名：
 
 ```bash
 # 一键构建当前架构自包含 .app
